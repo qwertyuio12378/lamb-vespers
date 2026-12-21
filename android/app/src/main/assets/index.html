@@ -196,7 +196,8 @@ body.playing:not(.touch-mode) #game{cursor:none}
 .menu{justify-content:flex-start;padding:clamp(18px,calc(var(--sw) * 0.036),58px);background:
   radial-gradient(ellipse at 73% 46%,rgba(110,20,14,.26),transparent 50%),
   linear-gradient(90deg,rgba(4,6,5,.95) 0%,rgba(5,8,7,.86) 40%,rgba(5,8,7,.42) 100%);
-  overflow:hidden}
+  overflow-x:hidden;overflow-y:auto;scrollbar-width:none}
+.menu::-webkit-scrollbar{display:none}
 .menu::before{content:"";position:absolute;inset:0;pointer-events:none;background:radial-gradient(ellipse at 50% 50%,transparent 45%,rgba(0,0,0,.72));z-index:-1}
 .menu-top{position:absolute;left:clamp(18px,calc(var(--sw) * 0.036),58px);right:clamp(18px,calc(var(--sw) * 0.036),58px);top:22px;display:flex;justify-content:space-between;align-items:center;font:700 11px/1 var(--font-mono);letter-spacing:.22em;color:var(--paper-dim);z-index:2}
 .menu-top .tl{display:flex;align-items:center;gap:9px}
@@ -1698,7 +1699,7 @@ body.lv-fx #hurtVig,body.lv-fx #acidVig{display:none}
 const LVEngine = (function () {
   'use strict';
 
-  const VERSION = '1.1.0';
+  const VERSION = '1.1.1';
   const NAME = 'LVEngine';
 
   /* ------------------------------------------------------------------ Kernel */
@@ -1756,6 +1757,10 @@ const LVEngine = (function () {
       if (pd && typeof pd.exit === 'function') { try { pd.exit(); } catch (e) { console.error(e); } }
       this.current = name; this.changedAt = performance.now();
       if (nd && typeof nd.enter === 'function') { try { nd.enter(); } catch (e) { console.error(e); } }
+      // 场景渲染缩放变化 → 通知视图重新计算内部分辨率（Canvas2D 后端会自动重烘焙后期层，WebGL 后端同步纹理尺寸）
+      const sPrev = pd && typeof pd.renderScale === 'number' ? pd.renderScale : 1;
+      const sNext = nd && typeof nd.renderScale === 'number' ? nd.renderScale : 1;
+      if (sPrev !== sNext && typeof resizeView === 'function' && typeof view !== 'undefined') { try { resizeView(); } catch (e) { } }
       emit('scene:change', { from: prev, to: name, detail: detail || null });
     },
     /** 读取游戏状态，归一出当前场景 */
@@ -1777,10 +1782,12 @@ const LVEngine = (function () {
       this.set(name);
     },
     label() { const d = this.defs[this.current]; return (d && d.label) || this.current; },
-    is(name) { return this.current === name; }
+    is(name) { return this.current === name; },
+    /** 场景级内部渲染缩放（<1 = 降内部分辨率，背景由 CSS 拉伸；DOM 文字不受影响） */
+    scale() { const d = this.defs[this.current]; const s = d && d.renderScale; return (typeof s === 'number' && s > 0.3 && s <= 1) ? s : 1; }
   };
   scenes.define('boot', { label: '启动' })
-    .define('attract', { label: '大厅 / 序幕' })
+    .define('attract', { label: '大厅 / 序幕', renderScale: 0.75 })
     .define('chapter', { label: '章节战斗', gameplay: true })
     .define('base', { label: '破晓基地', gameplay: true })
     .define('road', { label: '海岸公路', gameplay: true })
@@ -2179,6 +2186,7 @@ const LVEngine = (function () {
         frame: time.frame, samples: this.samples,
         avgMs: { update: +a.update.toFixed(3), render: +a.render.toFixed(3), present: +a.present.toFixed(3), total: +a.total.toFixed(3) },
         lastSteps: this.last.steps || 0, dpr: +view.dpr.toFixed(3), fxLevel: view.fxLevel, quality: SETTINGS.quality,
+        sceneScale: scenes.scale(),
         ov: !!(renderer._ovFullA), loopRunning: !!loop.running, modules: Object.keys(modules),
         render: renderer.stats()
       };
@@ -2265,7 +2273,7 @@ const LVEngine = (function () {
       if (!el) return;
       const glTxt = renderer.backend === 'webgl' ? ('WebGL 后处理合成' + (renderer.glInfo ? ' · ' + renderer.glInfo.slice(0, 42) : ''))
         : 'Canvas2D 合成 + 内嵌胶片后期层' + (renderer.preferred === 'auto' && renderer.isSoftwareGL(renderer._glProbe) ? '（检测到软件渲染，自动选用 2D 后端）' : '');
-      el.textContent = NAME + ' v' + VERSION + ' · 渲染后端：' + glTxt + ' · 固定时间步 ' + Math.round(1 / time.fixed) + 'Hz · 逻辑子步 ≤ ' + time.maxSteps + ' · 场景：' + scenes.label();
+      el.textContent = NAME + ' v' + VERSION + ' · 渲染后端：' + glTxt + ' · 固定时间步 ' + Math.round(1 / time.fixed) + 'Hz · 逻辑子步 ≤ ' + time.maxSteps + (scenes.scale() !== 1 ? (' · 本场景内部分辨率 ×' + scenes.scale()) : '') + ' · 场景：' + scenes.label();
     } catch (e) { }
   }
 
@@ -2280,6 +2288,7 @@ const LVEngine = (function () {
     const checks = [];
     const add = function (name, ok, detail) { checks.push({ name: name, ok: !!ok, detail: detail == null ? '' : String(detail) }); };
     add('固定时间步', time.fixed > 0 && time.fixed <= 0.05, (1 / time.fixed).toFixed(1) + 'Hz × ≤' + time.maxSteps + ' 子步');
+    add('场景渲染缩放', scenes.scale() > 0.3 && scenes.scale() <= 1, '当前 ' + scenes.current + ' × ' + scenes.scale());
     add('主循环运行中', !!loop.running && time.frame > 0, 'frame ' + time.frame + (loop.running ? ' · running' : ' · stopped'));
     add('渲染后端已就绪', renderer.backend === 'webgl' || renderer.backend === 'canvas2d', renderer.backend + ' / ' + renderer.label());
     add('场景已注册', !!scenes.defs[scenes.current], scenes.current + ' · ' + scenes.label());
@@ -2298,7 +2307,7 @@ const LVEngine = (function () {
       refreshInfoDom();
       setInterval(function () {
         const el = document.getElementById('engineInfo');
-        if (el) el.textContent = el.textContent.replace(/场景：.*$/, '场景：' + scenes.label());
+        if (el) { refreshInfoDom(); }
       }, 800);
     } catch (e) { }
   }
@@ -11596,7 +11605,7 @@ function updateStage() {
   root.style.setProperty('--sw', sw + 'px');
   root.style.setProperty('--sh', sh + 'px');
   root.classList.toggle('bp-narrow', sw <= 980);
-  root.classList.toggle('bp-shortwide', sh <= 660 && sw >= 700);
+  root.classList.toggle('bp-shortwide', sh <= 800 && sw >= 700);
   root.classList.toggle('bp-small', sw <= 600);
   root.classList.toggle('bp-compact', sh <= 460 && sw > sh);
   return { sw, sh, rot };
@@ -11608,7 +11617,10 @@ function resizeView() {
   const qp = QUALITY_PRESETS[(SETTINGS && SETTINGS.quality) || 'mid'] || QUALITY_PRESETS.mid;
   view.fxLevel = qp.fx; view.qScale = qp.scale;
   view.baseDpr = (touchMode || IS_COARSE) ? Math.min(rawDpr, 1.5) : rawDpr;
-  view.dpr = Math.max(0.5, Math.min(2.6, view.baseDpr * qp.scale * view.quality));
+  // 引擎场景级渲染缩放：如大厅 attract 场景以 0.75× 内部分辨率渲染（背景经 CSS 拉伸，菜单文字仍为 DOM 矢量）
+  const sceneScale = (typeof LVEngine !== 'undefined' && LVEngine && LVEngine.scenes && LVEngine.scenes.scale) ? LVEngine.scenes.scale() : 1;
+  view.sceneScale = sceneScale;
+  view.dpr = Math.max(0.5, Math.min(2.6, view.baseDpr * qp.scale * view.quality * sceneScale));
   canvas.width = Math.max(2, Math.round(view.w * view.dpr));
   canvas.height = Math.max(2, Math.round(view.h * view.dpr));
   if (typeof LVEngine !== 'undefined' && LVEngine && LVEngine.renderer && LVEngine.renderer.backend !== 'off') LVEngine.renderer.onResize();
