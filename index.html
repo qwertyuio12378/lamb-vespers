@@ -11051,6 +11051,20 @@ window.Sound = (function () {
     g.restore();
   }
 
+  // 望潮大桥「遮挡层」离屏烘焙：与底图里画进港区底图 / rim 地块的桥面完全同一套画法（绝对坐标、确定性），
+  // 供渲染层在船从桥下穿过时把桥面重新盖到船身上（船消失在桥下）。懒加载，只烤一次。
+  let _bridgeOverlay = null;
+  function bakeBridgeOverlay() {
+    if (_bridgeOverlay) return _bridgeOverlay;
+    const OX = 4444, OY = 4938, W = 580, H = 3340;      // 覆盖 x 4444..5024 · y 4938..8278（桥面 + 两侧伸出的墩台）
+    const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+    const g = cv.getContext('2d');
+    g.translate(-OX, -OY);
+    paintTideBridgeDeck(g, 4944, 8264);
+    _bridgeOverlay = { cv, x: OX, y: OY, w: W, h: H, x0: 4454, x1: 5006, y0: 4944, y1: 8264 };   // x0..y1 = 桥体投影范围（船在这里面算「在桥下」）
+    return _bridgeOverlay;
+  }
+
   // —— 望潮大桥 & 望潮岛（世界坐标；确定性绘制，跨 512 地块无缝） ——
   function tidePaint(g, tx, ty, S, H) {
     const B = TIDE_BRIDGE, I = TIDE_ISLE, TD = H.TIDE_DATA;
@@ -11350,7 +11364,7 @@ window.Sound = (function () {
   window.LVWorld = {
     buildBackground, buildCityBackground: CITY.buildBackground, buildBaseBackground: BASE.buildBackground, buildRoadBackground: ROAD.buildBackground, buildHubVoid, buildHarborBackground, buildSouthSea, buildNorthBg, buildWestBg, buildEastBg, paintRimTiles, buildRimOverview, RIM_TILE, coastY: rimCoastY,
     SEA_ISLAND, SEA_OBST, SEA_MOOR,
-    TIDE, TIDE_ISLE, TIDE_BRIDGE, tideAt, tideClamp, tideCarClamp,
+    TIDE, TIDE_ISLE, TIDE_BRIDGE, tideAt, tideClamp, tideCarClamp, bakeBridgeOverlay,
     sigil, bloodPool, splatter, rr, poly, circle, ellipse, fillCircle, fillEllipse,
     glowBake, F_SERIF, F_SANS, F_COND, mulberry32
   };
@@ -12635,14 +12649,9 @@ function boatCollide(c) {
     const ox = sx, oy = sy;
     // ① 留在连通水域内（港池 / 公路南侧海面 / 东侧海带 / 南海带 / 出海航道 / 外海）
     if (!boatInWater(sx, sy, sea)) { const w = boatWaterNearest(sx, sy, sea); sx += w[0]; sy += w[1]; }
-    // ①.5 望潮大桥：整块桥体（x 4500..4960，y 4944..8264）为实心——桥口 / 桥侧 / 外海桥段一律不得穿越，船从哪边撞就推回哪边
-    if (sea && sea.TIDE_BRIDGE) {
-      const br = sea.TIDE_BRIDGE, bx0 = br.cx - 230 - R, bx1 = br.cx + 230 + R, by0 = br.deckY0 - R, by1 = br.deckY1 + R;
-      if (sx > bx0 && sx < bx1 && sy > by0 && sy < by1) {
-        const dl = sx - bx0, dr = bx1 - sx, dt2 = sy - by0, db = by1 - sy, m = Math.min(dl, dr, dt2, db);
-        if (m === dl) sx = bx0; else if (m === dr) sx = bx1; else if (m === dt2) sy = by0; else sy = by1;
-      }
-    }
+    // ①.5 望潮大桥：桥下可通航——桥面是架在水面上的（桥面投影区 x 4454..5006 · y 4944..8264），
+    //     船从桥下穿过时渲染层会用桥面把船身盖住（见 render.js bridgeBoatRects）。原先整块桥体按实心矩形推回，现改为不挡船；
+    //     港区段（y<5130）两侧石护栏仍在 WALLS 里，照常挡船。
     // ② 港池里的码头 / 栈桥护栏 / 摊位 / 渔获仓（只在港池一带生效）
     if (sx > 2540 && sx < 5520 && sy > 4080 && sy < 5130) {
       const tmp = { x: sx, y: sy };
@@ -18494,6 +18503,37 @@ function drawHubStructures(g, time, vis) {
   drawBaseTurret(g, time, vis);
   drawUpgradeBench(g, time, vis);
 }
+/* ---------- 望潮大桥「桥下通航」遮挡：船身和桥体投影重叠时，把那一小块桥面重新盖回船上 ---------- */
+let _bridgeOv;
+function getBridgeOverlay() {
+  if (_bridgeOv !== undefined) return _bridgeOv;
+  _bridgeOv = (typeof LVWorld !== 'undefined' && LVWorld.bakeBridgeOverlay) ? LVWorld.bakeBridgeOverlay() : null;
+  return _bridgeOv;
+}
+function bridgeBoatRects() {
+  if (!G || !G.boats) return null;
+  const B = (typeof LVWorld !== 'undefined' && LVWorld.TIDE_BRIDGE) || null; if (!B) return null;
+  const x0 = 4454, x1 = 5006, y0 = B.deckY0, y1 = B.deckY1;
+  let out = null;
+  for (const bt of G.boats) {
+    const rad = boatSpec(bt).len * 0.5 + 10;          // 船身包围圆（含尾流）
+    if (bt.x + rad < x0 || bt.x - rad > x1 || bt.y + rad < y0 || bt.y - rad > y1) continue;
+    const rx = Math.max(x0, bt.x - rad - 16), ry = Math.max(y0, bt.y - rad - 16);
+    const rw = Math.min(x1, bt.x + rad + 16) - rx, rh = Math.min(y1, bt.y + rad + 16) - ry;
+    if (rw <= 0 || rh <= 0) continue;
+    (out || (out = [])).push([rx, ry, rw, rh]);
+  }
+  return out;
+}
+function drawBridgeOverlay(g, rects) {
+  const ov = getBridgeOverlay(); if (!ov) return;
+  g.save(); g.beginPath();
+  for (const r of rects) g.rect(r[0], r[1], r[2], r[3]);
+  g.clip();
+  g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+  g.drawImage(ov.cv, ov.x, ov.y);
+  g.restore();
+}
 function drawWorld(mode, camX, camY, zoom, time, shx, shy) {
   const g = ctx, dpr = view.dpr;
   const vw = view.w / zoom, vh = view.h / zoom;
@@ -18557,6 +18597,7 @@ function drawWorld(mode, camX, camY, zoom, time, shx, shy) {
     drawShots(g, time, vis);
     drawLobs(g, time, vis);
     drawParticles(g, time, vis);
+    if (G.isBase && !G.interior && G.boats) { const brs = bridgeBoatRects(); if (brs) drawBridgeOverlay(g, brs); }   // 船在望潮大桥下 → 桥面盖住船
     drawTracers(g, time);
     drawHitMarks(g, time);
     drawSlashes(g, time);
