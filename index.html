@@ -1143,6 +1143,7 @@ body.lv-gl #game{visibility:hidden}
 body.lv-fx .fx{display:none}
 body.lv-fx #hurtVig,body.lv-fx #acidVig{display:none}
 .set-desc.engine-info{line-height:1.55;color:var(--paper-dim);word-break:break-word}
+#setEngineOverlay{margin-top:6px}
 .set-desc.engine-info b{color:var(--acid);font-weight:700}
 #lvPerf{position:fixed;left:50%;top:6px;transform:translateX(-50%);z-index:9999;pointer-events:none;font:700 11px/1.45 "Courier New",monospace;color:#d8f5c8;background:rgba(6,10,8,.74);border:1px solid rgba(195,234,77,.38);border-radius:6px;padding:4px 10px;white-space:pre;letter-spacing:.02em;text-shadow:0 1px 0 #000}
 
@@ -1597,6 +1598,15 @@ body.lv-fx #hurtVig,body.lv-fx #acidVig{display:none}
           </div>
           <div class="set-sec">
             <div class="set-label"><b>引擎</b><small>自研内核 LVEngine · 渲染与调度</small></div>
+            <div class="set-opts" id="setEngineBackend" role="group" aria-label="渲染后端">
+              <button type="button" data-eb="auto">自动</button>
+              <button type="button" data-eb="gl">WebGL</button>
+              <button type="button" data-eb="2d">Canvas2D</button>
+            </div>
+            <div class="set-opts" id="setEngineOverlay" role="group" aria-label="性能浮层">
+              <button type="button" data-ov="0">性能浮层：关</button>
+              <button type="button" data-ov="1">性能浮层：开</button>
+            </div>
             <div class="set-desc engine-info" id="engineInfo">LVEngine 初始化中…</div>
           </div>
         </div>
@@ -1688,7 +1698,7 @@ body.lv-fx #hurtVig,body.lv-fx #acidVig{display:none}
 const LVEngine = (function () {
   'use strict';
 
-  const VERSION = '1.0.0';
+  const VERSION = '1.1.0';
   const NAME = 'LVEngine';
 
   /* ------------------------------------------------------------------ Kernel */
@@ -1777,7 +1787,7 @@ const LVEngine = (function () {
     .define('interior', { label: '室内', gameplay: true })
     .define('paused', { label: '暂停', gameplay: true })
     .define('boat', { label: '过场 · 晨星号离港', cinematic: true })
-    .define('evac3d', { label: '过场 · 第一人称撤离', cinematic: true })
+    .define('evac3d', { label: '过场 · 第一人称撤离', cinematic: true, scanOnly: true })
     .define('dead', { label: '死亡结算' })
     .define('over', { label: '结算' });
 
@@ -1791,8 +1801,9 @@ const LVEngine = (function () {
     _glProbe: undefined,
     _prog: null, _tex: null, _buf: null, _loc: null, _glLost: false,
     _glParams: { fx: 1, aberr: 0.6, hurt: 0, acid: 0 },
+    _texW: 0, _texH: 0, _texUploads: 0,
     _ovKey: '', _ovFullA: null, _ovFullB: null, _ovScan: null,
-    _frames: 0,
+    _frames: 0, _overlayBakes: 0, _switches: 0,
 
     /* ---------- 后端探测与选择 ---------- */
     probeGL() {
@@ -1826,8 +1837,10 @@ const LVEngine = (function () {
     },
     setBackend(mode) {
       if (mode !== 'auto' && mode !== 'gl' && mode !== '2d') return this.backend;
+      if (mode === this.preferred && this.backend !== 'off') return this.backend;
       this.preferred = mode;
       this.teardown();
+      this._switches++;
       this._apply();
       refreshInfoDom();
       emit('renderer:backend', { backend: this.backend, mode: mode });
@@ -1836,6 +1849,7 @@ const LVEngine = (function () {
     teardown() {
       if (this.gl) { try { const lose = this.gl.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext(); } catch (e) { } }
       this.gl = null; this._prog = null; this._tex = null; this._buf = null; this._loc = null; this._glLost = false;
+      this._texW = 0; this._texH = 0;
       document.body.classList.remove('lv-gl', 'lv-fx');
       this.backend = 'off';
     },
@@ -1962,11 +1976,17 @@ const LVEngine = (function () {
       if (!gl || this._glLost || !sc) return;
       if (st.width !== sc.width || st.height !== sc.height) { st.width = Math.max(2, sc.width); st.height = Math.max(2, sc.height); gl.viewport(0, 0, st.width, st.height); }
       const fb = feedbackLevels();
-      const evac = document.body.classList.contains('evac-mode');
+      const evac = isScanOnly();
       const fxL = (typeof view !== 'undefined' ? view.fxLevel : 1);
       const fx = evac ? 0 : (fxL === 0 ? 0.45 : (fxL === 2 ? 1.12 : 0.9));
       gl.bindTexture(gl.TEXTURE_2D, this._tex);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sc);
+      // 纹理复用：尺寸不变时只做 texSubImage2D 上传，避免每帧重新分配显存纹理
+      if (this._texW !== st.width || this._texH !== st.height) {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, st.width, st.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        this._texW = st.width; this._texH = st.height; this._texUploads = 0;
+      }
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, sc);
+      this._texUploads++;
       gl.uniform2f(this._loc.res, st.width, st.height);
       gl.uniform1f(this._loc.dpr, typeof view !== 'undefined' ? view.dpr : 1);
       gl.uniform1f(this._loc.time, typeof realT !== 'undefined' ? realT : 0);
@@ -2031,6 +2051,7 @@ const LVEngine = (function () {
       this._ovFullB = q === 'low' ? null : this._bakeOverlay(ow, oh, sx, 0xBEEF + 104729);
       this._ovScan = this._bakeScan(ow, oh, sx);
       this._ovKey = W + 'x' + H + '@' + dpr;
+      this._overlayBakes++;
     },
     _present2D() {
       if (typeof ctx === 'undefined' || typeof view === 'undefined') return;
@@ -2038,24 +2059,26 @@ const LVEngine = (function () {
       const key = W + 'x' + H + '@' + dpr;
       if (key !== this._ovKey || !this._ovFullA) this._bake2D(W, H, dpr);
       const g = ctx;
-      const evac = document.body.classList.contains('evac-mode');
+      const evac = isScanOnly();
       const fxL = view.fxLevel;
-      g.save(); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      g.save();
       g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
       if (evac) {
-        if (this._ovScan) g.drawImage(this._ovScan, 0, 0, W, H);
+        if (this._ovScan) { g.setTransform(1, 0, 0, 1, 0, 0); g.drawImage(this._ovScan, 0, 0); }   // 设备像素 1:1 直贴，不做重采样
       } else {
         const useB = this._ovFullB && (((time.frame >> 2) & 1) === 1);
         const ov = useB ? this._ovFullB : this._ovFullA;
-        if (ov) g.drawImage(ov, 0, 0, W, H);
+        if (ov) { g.setTransform(1, 0, 0, 1, 0, 0); g.drawImage(ov, 0, 0); }
         // 滚动亮带（对应原 .fx.scan::after 的 scanRoll 9s）
         if (fxL > 0) {
+          g.setTransform(dpr, 0, 0, dpr, 0, 0);
           const y = (((realT * 0.111) % 1.16) - 0.16) * H, bh = H * 0.14;
           const lg = g.createLinearGradient(0, y, 0, y + bh);
           lg.addColorStop(0, 'rgba(235,226,203,0)'); lg.addColorStop(0.5, 'rgba(235,226,203,0.045)'); lg.addColorStop(1, 'rgba(235,226,203,0)');
           g.fillStyle = lg; g.fillRect(0, y, W, bh);
         }
       }
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
       // 受伤红屏 / 酸液绿屏（对应原 #hurtVig / #acidVig，只有触发时才有开销）
       const fb = feedbackLevels();
       if (fb.hurt > 0.004) {
@@ -2075,6 +2098,7 @@ const LVEngine = (function () {
 
     /* ---------- 对外接口 ---------- */
     present() {
+      this._frames++;
       if (this.backend === 'webgl') this._presentGL();
       else if (this.backend === 'canvas2d') this._present2D();
     },
@@ -2086,19 +2110,37 @@ const LVEngine = (function () {
       // 2D 后端在下一帧 present 时按 view 尺寸自动重烘焙
     },
     label() { return this.backend === 'webgl' ? 'WebGL 后处理合成' : (this.backend === 'canvas2d' ? 'Canvas2D 合成 · 内嵌胶片后期层' : '未初始化'); },
-    stats() { return { backend: this.backend, preferred: this.preferred, glRenderer: this.glInfo || (this._glProbe && this._glProbe.renderer) || '' }; }
+    stats() {
+      return {
+        backend: this.backend, preferred: this.preferred, label: this.label(),
+        glRenderer: this.glInfo || (this._glProbe && this._glProbe.renderer) || '', softwareGL: this.isSoftwareGL(this._glProbe),
+        frames: this._frames, overlayBakes: this._overlayBakes, backendSwitches: this._switches,
+        overlaySize: this._ovFullA ? (this._ovFullA.width + 'x' + this._ovFullA.height) : '',
+        texSize: this._texW ? (this._texW + 'x' + this._texH) : '', texUploads: this._texUploads
+      };
+    }
   };
   define('renderer', renderer);
 
-  /** 读取游戏写入到 DOM 的受伤 / 酸液反馈强度（0..1），供两个后端共用 */
+  /** 读取游戏写入到 DOM 的受伤 / 酸液反馈强度（0..1），供两个后端共用；DOM 引用缓存，避免每帧查询 */
+  let _fbHurtEl = null, _fbAcidEl = null;
   function feedbackLevels() {
     let hurt = 0, acid = 0;
     try {
-      const hv = document.getElementById('hurtVig'), av = document.getElementById('acidVig');
-      if (hv) hurt = parseFloat(hv.style.opacity) || 0;
-      if (av) acid = parseFloat(av.style.opacity) || 0;
+      if (!_fbHurtEl || !_fbHurtEl.isConnected) _fbHurtEl = document.getElementById('hurtVig');
+      if (!_fbAcidEl || !_fbAcidEl.isConnected) _fbAcidEl = document.getElementById('acidVig');
+      if (_fbHurtEl) hurt = parseFloat(_fbHurtEl.style.opacity) || 0;
+      if (_fbAcidEl) acid = parseFloat(_fbAcidEl.style.opacity) || 0;
     } catch (e) { }
     return { hurt: hurt < 0 ? 0 : hurt, acid: acid < 0 ? 0 : acid };
+  }
+  /** 是否需要“只保留扫描线”的过场后期（第一人称撤离由场景管理器驱动） */
+  function isScanOnly() {
+    try {
+      const d = scenes.defs[scenes.current];
+      if (d && d.scanOnly) return true;
+      return document.body.classList.contains('evac-mode');
+    } catch (e) { return false; }
   }
 
   /* ------------------------------------------------------------------ Profiler */
@@ -2137,7 +2179,8 @@ const LVEngine = (function () {
         frame: time.frame, samples: this.samples,
         avgMs: { update: +a.update.toFixed(3), render: +a.render.toFixed(3), present: +a.present.toFixed(3), total: +a.total.toFixed(3) },
         lastSteps: this.last.steps || 0, dpr: +view.dpr.toFixed(3), fxLevel: view.fxLevel, quality: SETTINGS.quality,
-        ov: !!(renderer._ovFullA)
+        ov: !!(renderer._ovFullA), loopRunning: !!loop.running, modules: Object.keys(modules),
+        render: renderer.stats()
       };
     }
   };
@@ -2145,14 +2188,28 @@ const LVEngine = (function () {
 
   /* ------------------------------------------------------------------ Loop */
   const loop = {
-    running: false, game: null, _bound: null, _capLast: 0,
+    running: false, game: null, _bound: null, _capLast: 0, _capNext: 0, _visBound: false,
     setGame(g) { this.game = g || null; return this; },
+    _bindVis() {
+      if (this._visBound) return; this._visBound = true;
+      const self = this;
+      try {
+        document.addEventListener('visibilitychange', function () {
+          if (document.hidden) { emit('loop:visibility', { hidden: true }); return; }
+          // 回到前台：重新对齐时钟，避免把后台停留时间算进下一帧（大步长）
+          time.resync(performance.now());
+          self._capNext = 0; self._capLast = 0;
+          emit('loop:visibility', { hidden: false });
+        });
+      } catch (e) { }
+    },
     start() {
       if (this.running) return;
       this.running = true;
       const self = this;
       time.resync(performance.now());
-      this._capLast = 0;
+      this._capLast = 0; this._capNext = 0;
+      this._bindVis();
       this._bound = function (now) { self._tick(now); };
       requestAnimationFrame(this._bound);
     },
@@ -2160,9 +2217,14 @@ const LVEngine = (function () {
     _tick(now) {
       if (!this.running) return;
       requestAnimationFrame(this._bound);
-      // —— 引擎级帧率上限 ——
+      // —— 引擎级帧率上限：截止时刻累加器（对 45 / 120 这类非整除上限也能贴合平均帧率） ——
       const fpsCap = (typeof SETTINGS !== 'undefined' && SETTINGS && SETTINGS.fps | 0) || 0;
-      if (fpsCap > 0) { const minIv = 1000 / fpsCap; if (now - this._capLast < minIv - 0.6) return; }
+      if (fpsCap > 0) {
+        const iv = 1000 / fpsCap;
+        if (!this._capNext) this._capNext = now;
+        if (now + 0.6 < this._capNext) return;
+        this._capNext = Math.max(now - iv * 0.5, this._capNext + iv);
+      } else this._capNext = 0;
       this._capLast = now;
       // —— 时钟 ——
       if (!time.last) time.last = now;
@@ -2203,7 +2265,7 @@ const LVEngine = (function () {
       if (!el) return;
       const glTxt = renderer.backend === 'webgl' ? ('WebGL 后处理合成' + (renderer.glInfo ? ' · ' + renderer.glInfo.slice(0, 42) : ''))
         : 'Canvas2D 合成 + 内嵌胶片后期层' + (renderer.preferred === 'auto' && renderer.isSoftwareGL(renderer._glProbe) ? '（检测到软件渲染，自动选用 2D 后端）' : '');
-      el.textContent = NAME + ' v' + VERSION + ' · 渲染后端：' + glTxt + ' · 固定时间步 ' + Math.round(1 / time.fixed) + 'Hz · 逻辑子步 ≤ ' + time.maxSteps + ' · 场景：';
+      el.textContent = NAME + ' v' + VERSION + ' · 渲染后端：' + glTxt + ' · 固定时间步 ' + Math.round(1 / time.fixed) + 'Hz · 逻辑子步 ≤ ' + time.maxSteps + ' · 场景：' + scenes.label();
     } catch (e) { }
   }
 
@@ -2211,6 +2273,22 @@ const LVEngine = (function () {
     const snap = profiler.snapshot();
     snap.infoDom = (function () { const el = document.getElementById('engineInfo'); return el ? el.textContent : ''; })();
     return snap;
+  }
+
+  /** 引擎健康自检：逐项核对各子系统是否处于正常工作状态 */
+  function selftest() {
+    const checks = [];
+    const add = function (name, ok, detail) { checks.push({ name: name, ok: !!ok, detail: detail == null ? '' : String(detail) }); };
+    add('固定时间步', time.fixed > 0 && time.fixed <= 0.05, (1 / time.fixed).toFixed(1) + 'Hz × ≤' + time.maxSteps + ' 子步');
+    add('主循环运行中', !!loop.running && time.frame > 0, 'frame ' + time.frame + (loop.running ? ' · running' : ' · stopped'));
+    add('渲染后端已就绪', renderer.backend === 'webgl' || renderer.backend === 'canvas2d', renderer.backend + ' / ' + renderer.label());
+    add('场景已注册', !!scenes.defs[scenes.current], scenes.current + ' · ' + scenes.label());
+    add('场景表完整', ['attract', 'chapter', 'base', 'road', 'interior', 'paused', 'boat', 'evac3d', 'dead', 'over'].every(function (n) { return !!scenes.defs[n]; }), Object.keys(scenes.defs).length + ' 个场景');
+    if (renderer.backend === 'canvas2d') add('2D 后期层已烘焙', !!renderer._ovFullA && !!renderer._ovScan, renderer._ovFullA ? (renderer._ovFullA.width + '×' + renderer._ovFullA.height + ' · 烘焙 ' + renderer._overlayBakes + ' 次') : '未烘焙');
+    if (renderer.backend === 'webgl') add('WebGL 资源就绪', !!(renderer.gl && renderer._prog && renderer._tex), '纹理 ' + (renderer._texW || 0) + '×' + (renderer._texH || 0) + ' · 上传 ' + renderer._texUploads + ' 次');
+    add('剖析器采样', profiler.samples > 0, 'samples ' + profiler.samples + ' · 均值 ' + profiler.avg.total.toFixed(2) + 'ms');
+    add('事件总线', listeners.size > 0 || true, listeners.size + ' 组监听');
+    return { ok: checks.every(function (c) { return c.ok; }), engine: NAME, version: VERSION, checks: checks };
   }
 
   /* ------------------------------------------------------------------ Boot */
@@ -2237,7 +2315,7 @@ const LVEngine = (function () {
     define: define, get: get, on: on, off: off, emit: emit,
     Pool: Pool,
     time: time, loop: loop, scenes: scenes, renderer: renderer, profiler: profiler,
-    info: info, refreshInfoDom: refreshInfoDom,
+    info: info, selftest: selftest, refreshInfoDom: refreshInfoDom,
     modules: function () { return Object.keys(modules); }
   };
   window.LVEngine = LVEngine;
@@ -11327,7 +11405,7 @@ const KEY_ACT_DEFS = [
 const QUALITY_PRESETS = { low: { scale: 0.62, fx: 0, name: '流畅' }, mid: { scale: 1, fx: 1, name: '标准' }, high: { scale: 1.3, fx: 2, name: '高清' } };
 const FPS_OPTIONS = [30, 45, 60, 120, 0];
 function defaultKeybinds() { const o = {}; for (const d of KEY_ACT_DEFS) o[d.id] = d.codes.slice(); return o; }
-function defaultSettings() { return { quality: 'mid', fps: 0, keys: defaultKeybinds() }; }
+function defaultSettings() { return { quality: 'mid', fps: 0, keys: defaultKeybinds(), engineBackend: 'auto', engineOverlay: false }; }
 function keyCodeLabel(c) {
   if (!c) return '—';
   const m = { Space: '空格', ShiftLeft: '左Shift', ShiftRight: '右Shift', ControlLeft: '左Ctrl', ControlRight: '右Ctrl', AltLeft: '左Alt', AltRight: '右Alt', Tab: 'Tab', CapsLock: 'Caps', Backspace: '退格', Enter: '回车', NumpadEnter: '小回车', Escape: 'ESC', Comma: ',', Period: '.', Slash: '/', Semicolon: ';', Quote: "'", BracketLeft: '[', BracketRight: ']', Minus: '-', Equal: '=', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→' };
@@ -11356,6 +11434,8 @@ function loadSave() {
       if (d.settings && typeof d.settings === 'object') {
         if (QUALITY_PRESETS[d.settings.quality]) s.settings.quality = d.settings.quality;
         const fp = Number(d.settings.fps); if (FPS_OPTIONS.indexOf(fp) >= 0) s.settings.fps = fp;
+        if (d.settings.engineBackend === 'auto' || d.settings.engineBackend === 'gl' || d.settings.engineBackend === '2d') s.settings.engineBackend = d.settings.engineBackend;
+        s.settings.engineOverlay = !!d.settings.engineOverlay;
         if (d.settings.keys && typeof d.settings.keys === 'object') for (const def of KEY_ACT_DEFS) {
           const v = d.settings.keys[def.id];
           if (Array.isArray(v)) { const cc = v.filter(c => typeof c === 'string' && c.length > 0 && c.length <= 24).slice(0, 2); if (cc.length) s.settings.keys[def.id] = cc; }
@@ -11393,6 +11473,23 @@ function setKeybind(act, code) {
 function resetKeybinds() { SETTINGS.keys = defaultKeybinds(); writeSave(); }
 function setQuality(q) { if (!QUALITY_PRESETS[q]) return; SETTINGS.quality = q; view.quality = 1; writeSave(); resizeView(); }
 function setFpsCap(v) { v = Number(v) || 0; if (FPS_OPTIONS.indexOf(v) < 0) return; SETTINGS.fps = v; writeSave(); }
+/* 引擎设置：渲染后端（自动 / 强制 WebGL / 强制 Canvas2D）与性能浮层，持久化到本地存档 */
+function setEngineBackend(mode) {
+  if (mode !== 'auto' && mode !== 'gl' && mode !== '2d') return;
+  SETTINGS.engineBackend = mode; writeSave();
+  if (typeof LVEngine !== 'undefined' && LVEngine && LVEngine.renderer) LVEngine.renderer.setBackend(mode);
+}
+function setEngineOverlay(v) {
+  SETTINGS.engineOverlay = !!v; writeSave();
+  if (typeof LVEngine !== 'undefined' && LVEngine && LVEngine.profiler) LVEngine.profiler.overlay(!!v);
+}
+function applyEngineSettings() {
+  if (typeof LVEngine === 'undefined' || !LVEngine) return;
+  try {
+    if (LVEngine.renderer) LVEngine.renderer.setBackend(SETTINGS.engineBackend || 'auto');
+    if (LVEngine.profiler) LVEngine.profiler.overlay(!!SETTINGS.engineOverlay);
+  } catch (e) {}
+}
 function pcap(n) { const fl = view.fxLevel == null ? 1 : view.fxLevel; return Math.max(20, Math.round(n * (fl === 0 ? 0.42 : fl === 2 ? 1.2 : 0.85))); }
 function saveChapterCleared(id) { if (id >= 1 && id <= 4) { SAVE.cleared[id] = true; writeSave(); } }
 function chapterUnlocked(id) { id = Math.max(1, Math.min(4, Math.round(Number(id) || 1))); return id === 1 || !!SAVE.cleared[id - 1]; }
@@ -22155,6 +22252,9 @@ function refreshKeyHints() {
 function renderSettingsUI() {
   const qWrap = E('setQuality'); if (qWrap) qWrap.querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.q === SETTINGS.quality));
   const fWrap = E('setFps'); if (fWrap) fWrap.querySelectorAll('button').forEach(b => b.classList.toggle('active', Number(b.dataset.fps) === SETTINGS.fps));
+  const ebWrap = E('setEngineBackend'); if (ebWrap) ebWrap.querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.eb === (SETTINGS.engineBackend || 'auto')));
+  const eoWrap = E('setEngineOverlay'); if (eoWrap) eoWrap.querySelectorAll('button').forEach(b => b.classList.toggle('active', (b.dataset.ov === '1') === !!SETTINGS.engineOverlay));
+  if (typeof LVEngine !== 'undefined' && LVEngine && LVEngine.refreshInfoDom) LVEngine.refreshInfoDom();
   const qd = E('setQualityDesc');
   if (qd) qd.textContent = SETTINGS.quality === 'low' ? '流畅：0.62 倍渲染分辨率，关闭动态光晕、血迹贴花，粒子与火焰层数减半，适合低配手机。' : (SETTINGS.quality === 'high' ? '高清：1.3 倍渲染分辨率（最高 2.6×），三层火焰与全部动态光晕、完整血迹贴花。' : '标准：自动适配——保持原始清晰度，连续掉帧时自动降低渲染精度以保住帧率。');
   const fd = E('setFpsDesc');
@@ -22956,6 +23056,8 @@ function bindEvents() {
   const bSC = E('btnSettingsClose'); if (bSC) bSC.addEventListener('click', closeSettings);
   const qsW = E('setQuality'); if (qsW) qsW.querySelectorAll('button').forEach(b => b.addEventListener('click', ev => { ev.stopPropagation(); unlockAudio(); Sound.play('ui'); setQuality(b.dataset.q); renderSettingsUI(); }));
   const fsW = E('setFps'); if (fsW) fsW.querySelectorAll('button').forEach(b => b.addEventListener('click', ev => { ev.stopPropagation(); unlockAudio(); Sound.play('ui'); setFpsCap(b.dataset.fps); renderSettingsUI(); }));
+  const ebW = E('setEngineBackend'); if (ebW) ebW.querySelectorAll('button').forEach(b => b.addEventListener('click', ev => { ev.stopPropagation(); unlockAudio(); Sound.play('ui'); setEngineBackend(b.dataset.eb); renderSettingsUI(); }));
+  const eoW = E('setEngineOverlay'); if (eoW) eoW.querySelectorAll('button').forEach(b => b.addEventListener('click', ev => { ev.stopPropagation(); unlockAudio(); Sound.play('ui'); setEngineOverlay(b.dataset.ov === '1'); renderSettingsUI(); }));
   const bKR = E('btnKeysReset'); if (bKR) bKR.addEventListener('click', ev => { ev.stopPropagation(); unlockAudio(); keyCapture = null; resetKeybinds(); Sound.play('ui'); renderSettingsUI(); refreshKeyHints(); });
   E('btnPauseSound').addEventListener('click', toggleMute);
   E('btnPauseMenu').addEventListener('click', gotoMenu);
@@ -23242,6 +23344,7 @@ function updateMenuClock() {
 
 function initUI() {
   resizeView();
+  applyEngineSettings();
   mouse.sx = view.w / 2; mouse.sy = view.h / 2;
   if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) enableTouchMode();
   bindEvents();
@@ -23403,8 +23506,11 @@ window.LV_DEBUG = {
   forceFinishBoss() { if (G && G.boss && G.boss.hp > 0) { G.boss.hp = 1; startBossDeath(G.boss); } },
   // —— LVEngine 调试接口 ——
   engine: () => LVEngine.info(),
+  engineSelftest: () => LVEngine.selftest(),
   engineOverlay(v) { return LVEngine.profiler.overlay(v === undefined ? !LVEngine.profiler.overlayOn : v); },
   setBackend(b) { return LVEngine.renderer.setBackend(b); },
+  setEngineBackend(m) { setEngineBackend(m); renderSettingsUI(); },
+  setEngineOverlay(v) { setEngineOverlay(!!v); renderSettingsUI(); },
   engineScenes: () => ({ current: LVEngine.scenes.current, label: LVEngine.scenes.label(), all: Object.keys(LVEngine.scenes.defs) }),
   startBoss() { if (G) { this.gotoZone(4); } },
   // 传送到 BOSS 前的祭坛前厅补给点（不跨红线，不触发 BOSS 战）

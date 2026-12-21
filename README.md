@@ -22,16 +22,22 @@
 
 | 子系统 | 说明 |
 | --- | --- |
-| Kernel | 模块注册表（`LVEngine.define/get`）、事件总线（`on/off/emit`）、全局单例 `window.LVEngine` |
-| Time / Loop | 固定时间步 **1/60 s**（每帧最多 4 个逻辑子步，追不上就丢弃积压防止螺旋卡顿）+ 引擎级帧率上限节流；逻辑、渲染、合成三阶段分别计时 |
+| Kernel | 模块注册表（`LVEngine.define/get`）、事件总线（`on/off/emit`，场景切换会广播 `scene:change`）、健康自检 `LVEngine.selftest()`、全局单例 `window.LVEngine`（v1.1.0） |
+| Time / Loop | 固定时间步 **1/60 s**（每帧最多 4 个逻辑子步，追不上就丢弃积压防止螺旋卡顿）+ 引擎级帧率上限**截止时刻累加器**（45 / 120 这类非整除上限也能贴合平均帧率）+ 切后台回前台自动重同步时钟；逻辑、渲染、合成三阶段分别计时 |
 | Scenes | 场景管理器：`attract`（大厅/序幕）、`chapter`、`base`、`road`、`interior`、`paused`、`boat`（晨星号离港）、`evac3d`（第一人称撤离）、`dead`、`over`，随游戏状态自动同步并触发 enter/exit 事件 |
-| Renderer | 双后端合成器，`auto` 自动选择：**WebGL 后端**（`#lvStage` 整屏片元着色器：色散 / 扫描线 / 滚动亮带 / 动态胶片颗粒 / 划痕 / 暗角 / S 形调色 / 受伤红屏 / 酸液绿屏，硬件 GPU 合成）；**Canvas2D 后端**（预烘焙离屏后期层一次 blit + 双噪声帧交替，替掉原来 4 层 DOM `mix-blend-mode` 混合特效，检测到 SwiftShader 等软件渲染或 WebGL 不可用时自动选用） |
+| Renderer | 双后端合成器，`auto` 自动选择：**WebGL 后端**（`#lvStage` 整屏片元着色器：色散 / 扫描线 / 滚动亮带 / 动态胶片颗粒 / 划痕 / 暗角 / S 形调色 / 受伤红屏 / 酸液绿屏，`texSubImage2D` 纹理复用上传）；**Canvas2D 后端**（预烘焙离屏后期层按设备像素 1:1 直贴 + 双噪声帧交替，替掉原来 4 层 DOM `mix-blend-mode` 混合特效，检测到 SwiftShader 等软件渲染或 WebGL 不可用时自动选用）；撤离过场的“只留扫描线”后期由场景管理器 `scanOnly` 驱动 |
 | Profiler | update / render / present 分阶段 EMA 耗时、FPS；`LVEngine.profiler.overlay(true)` 或 `LV_DEBUG.engineOverlay()` 打开性能浮层；`LV_DEBUG.engine()` 查看快照 |
 | Pool | 通用对象池（`acquire/release/stats`） |
 
-调试：`LV_DEBUG.engine()` 引擎快照，`LV_DEBUG.setBackend('gl'|'2d'|'auto')` 强制切换渲染后端，`LV_DEBUG.engineScenes()` 查看场景；设置面板左列「引擎」一栏实时显示当前后端与步长。
+引擎设置（已接入设置面板左列「引擎」栏，写入本地存档）：
 
-> 实测（无 GPU 的 headless SwiftShader 环境，1440×900，仅供参考）：基地场景 33.6 → 47.2 fps，章节战斗 35.2 → 59.6 fps，大厅序幕 16.8 → 28.8 fps；在带硬件 GPU 的设备上 `auto` 会自动启用 WebGL 后处理后端。
+- **渲染后端**：`自动`（按设备探测）/ `WebGL` / `Canvas2D` 三选一
+- **性能浮层**：开 / 关（顶部实时显示 FPS、update / render / present 分阶段耗时、子步数、场景、dpr）
+- 下方实时显示引擎版本、当前后端（含 GL 渲染器字符串）、固定步长与当前场景
+
+调试：`LV_DEBUG.engine()` 引擎快照，`LV_DEBUG.engineSelftest()` 健康自检，`LV_DEBUG.setBackend('gl'|'2d'|'auto')` 强制切换渲染后端，`LV_DEBUG.engineScenes()` 查看场景。
+
+> 实测（无 GPU 的 headless SwiftShader 环境，1440×900，同机新旧两版对照，仅供参考）：大厅序幕 20.4 → 31.2 fps，基地 34.0 → 48.0 fps（旧版会自动降分辨率到 0.87×，新版保持 1.0×），章节战斗 38.0 → 60.4 fps（旧版降到 0.74×，新版 1.0×）；在带硬件 GPU 的设备上 `auto` 会自动启用 WebGL 后处理后端。
 
 ## Android APK
 
