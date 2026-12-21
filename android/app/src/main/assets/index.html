@@ -1134,11 +1134,24 @@ html.bp-compact .set-key-btn{min-width:50px;padding:3px 5px 2px;font-size:9px}
 html.bp-compact .set-foot{margin-top:4px;justify-content:flex-end}
 html.bp-compact .set-tip{display:none}
 
+
+/* ============================================================
+   LVEngine 引擎层：WebGL 合成画布 / 内嵌后期特效状态
+   ============================================================ */
+#lvStage{position:absolute;inset:0;width:100%;height:100%;display:block;z-index:1;pointer-events:none;background:#040605}
+body.lv-gl #game{visibility:hidden}
+body.lv-fx .fx{display:none}
+body.lv-fx #hurtVig,body.lv-fx #acidVig{display:none}
+.set-desc.engine-info{line-height:1.55;color:var(--paper-dim);word-break:break-word}
+.set-desc.engine-info b{color:var(--acid);font-weight:700}
+#lvPerf{position:fixed;left:50%;top:6px;transform:translateX(-50%);z-index:9999;pointer-events:none;font:700 11px/1.45 "Courier New",monospace;color:#d8f5c8;background:rgba(6,10,8,.74);border:1px solid rgba(195,234,77,.38);border-radius:6px;padding:4px 10px;white-space:pre;letter-spacing:.02em;text-shadow:0 1px 0 #000}
+
 </style>
 </head>
 <body>
 <div id="app">
   <canvas id="game"></canvas>
+  <canvas id="lvStage" class="hidden" aria-hidden="true"></canvas>
   <div class="fx grain"></div>
   <div class="fx scan"></div>
   <div class="fx vig"></div>
@@ -1582,6 +1595,10 @@ html.bp-compact .set-tip{display:none}
             </div>
             <div class="set-desc" id="setFpsDesc"></div>
           </div>
+          <div class="set-sec">
+            <div class="set-label"><b>引擎</b><small>自研内核 LVEngine · 渲染与调度</small></div>
+            <div class="set-desc engine-info" id="engineInfo">LVEngine 初始化中…</div>
+          </div>
         </div>
         <div class="set-col set-col-keys">
           <div class="set-sec">
@@ -1649,6 +1666,589 @@ html.bp-compact .set-tip{display:none}
     </div>
   </div>
 </div>
+<script>
+/* ==================== engine.js ==================== */
+/* ============================================================
+   engine.js — 血羔引擎 LVEngine v1.0（自研游戏引擎内核）
+   ------------------------------------------------------------
+   模块：
+     · Kernel   模块注册 / 事件总线 / 配置 / 服务
+     · Time     固定时间步时钟（1/60s 逻辑步 + 帧率上限节流 + FPS 统计）
+     · Loop     requestAnimationFrame 调度器（update × N → render → present）
+     · Scenes   场景管理器（attract / chapter / base / road / interior / evac3d / boat …）
+     · Renderer 双后端合成器
+                 - WebGL 后端：整屏着色器后处理（扫描线 / 胶片颗粒 / 暗角 / 划痕 /
+                   滚动亮带 / 色散 / 调色 / 受伤红屏 / 酸液绿屏），GPU 合成
+                 - Canvas2D 后端：预烘焙离屏后期层一次 blit（替代 4 层 DOM 混合特效），
+                   给软渲染 / 低端 WebView 兜底
+     · Profiler 分阶段耗时（update / render / present）+ 可选性能浮层
+     · Pool     通用对象池
+   全局单例：window.LVEngine
+   ============================================================ */
+const LVEngine = (function () {
+  'use strict';
+
+  const VERSION = '1.0.0';
+  const NAME = 'LVEngine';
+
+  /* ------------------------------------------------------------------ Kernel */
+  const modules = {};
+  const listeners = new Map();
+  function define(name, mod) { modules[name] = mod; return mod; }
+  function get(name) { return modules[name]; }
+  function on(type, fn) {
+    let a = listeners.get(type); if (!a) { a = []; listeners.set(type, a); }
+    a.push(fn); return function () { off(type, fn); };
+  }
+  function off(type, fn) { const a = listeners.get(type); if (!a) return; const i = a.indexOf(fn); if (i >= 0) a.splice(i, 1); }
+  function emit(type, payload) {
+    const a = listeners.get(type); if (!a || !a.length) return;
+    for (let i = 0; i < a.length; i++) { try { a[i](payload); } catch (e) { console.error('[LVEngine] listener error:', type, e); } }
+  }
+
+  /* ------------------------------------------------------------------ Pool */
+  function Pool(factory, reset, cap) {
+    this._factory = factory; this._reset = reset || null; this._cap = cap || 512;
+    this._free = []; this._used = 0; this.created = 0;
+  }
+  Pool.prototype.acquire = function () {
+    let o;
+    if (this._free.length) o = this._free.pop(); else { o = this._factory(); this.created++; }
+    this._used++; return o;
+  };
+  Pool.prototype.release = function (o) {
+    if (this._reset) this._reset(o);
+    if (this._free.length < this._cap) this._free.push(o);
+    if (this._used > 0) this._used--;
+  };
+  Pool.prototype.stats = function () { return { free: this._free.length, used: this._used, created: this.created }; };
+
+  /* ------------------------------------------------------------------ Time */
+  const time = {
+    fixed: 1 / 60, maxSteps: 4, acc: 0, last: 0,
+    rawDt: 0, tickDt: 0, frame: 0, time: 0, steps: 0,
+    msAvg: 16.7, fps: 60, _fpsT: 0, _fpsN: 0,
+    resync(now) { this.last = now || performance.now(); this.acc = 0; this.rawDt = 0; this.tickDt = 0; },
+    _sample(rawMs, now) {
+      if (rawMs > 0 && rawMs < 200) this.msAvg += (rawMs - this.msAvg) * 0.06;
+      this._fpsN++;
+      if (now - this._fpsT > 500) { this.fps = 1000 / Math.max(1, this.msAvg); this._fpsT = now; this._fpsN = 0; }
+    }
+  };
+
+  /* ------------------------------------------------------------------ Scenes */
+  const scenes = {
+    current: 'boot', changedAt: 0, defs: {},
+    define(name, def) { this.defs[name] = def || {}; return this; },
+    set(name, detail) {
+      if (name === this.current) return;
+      const prev = this.current, pd = this.defs[prev], nd = this.defs[name];
+      if (pd && typeof pd.exit === 'function') { try { pd.exit(); } catch (e) { console.error(e); } }
+      this.current = name; this.changedAt = performance.now();
+      if (nd && typeof nd.enter === 'function') { try { nd.enter(); } catch (e) { console.error(e); } }
+      emit('scene:change', { from: prev, to: name, detail: detail || null });
+    },
+    /** 读取游戏状态，归一出当前场景 */
+    sync() {
+      if (typeof appState === 'undefined') return;
+      let name;
+      if (appState === 'menu' || appState === 'intro') name = 'attract';
+      else if (appState === 'playing' && typeof G !== 'undefined' && G) {
+        if (G.state === 'evac') name = 'evac3d';
+        else if (G.state === 'boat') name = 'boat';
+        else if (G.interior) name = 'interior';
+        else if (G.isBase) name = 'base';
+        else if (G.isRoad) name = 'road';
+        else name = 'chapter';
+      } else if (appState === 'paused') name = 'paused';
+      else if (appState === 'dead') name = 'dead';
+      else if (appState === 'win') name = 'over';
+      else name = String(appState);
+      this.set(name);
+    },
+    label() { const d = this.defs[this.current]; return (d && d.label) || this.current; },
+    is(name) { return this.current === name; }
+  };
+  scenes.define('boot', { label: '启动' })
+    .define('attract', { label: '大厅 / 序幕' })
+    .define('chapter', { label: '章节战斗', gameplay: true })
+    .define('base', { label: '破晓基地', gameplay: true })
+    .define('road', { label: '海岸公路', gameplay: true })
+    .define('interior', { label: '室内', gameplay: true })
+    .define('paused', { label: '暂停', gameplay: true })
+    .define('boat', { label: '过场 · 晨星号离港', cinematic: true })
+    .define('evac3d', { label: '过场 · 第一人称撤离', cinematic: true })
+    .define('dead', { label: '死亡结算' })
+    .define('over', { label: '结算' });
+
+  /* ------------------------------------------------------------------ Renderer */
+  const renderer = {
+    backend: 'off',          // 'webgl' | 'canvas2d' | 'off'
+    preferred: 'auto',       // 'auto' | 'gl' | '2d'
+    scene: null,
+    stage: null,
+    gl: null, glInfo: '',
+    _glProbe: undefined,
+    _prog: null, _tex: null, _buf: null, _loc: null, _glLost: false,
+    _glParams: { fx: 1, aberr: 0.6, hurt: 0, acid: 0 },
+    _ovKey: '', _ovFullA: null, _ovFullB: null, _ovScan: null,
+    _frames: 0,
+
+    /* ---------- 后端探测与选择 ---------- */
+    probeGL() {
+      if (this._glProbe !== undefined) return this._glProbe;
+      let info = null;
+      try {
+        const c = document.createElement('canvas');
+        const gl = c.getContext('webgl', { failIfMajorPerformanceCaveat: false }) || c.getContext('experimental-webgl');
+        if (gl) {
+          let r = String(gl.getParameter(gl.RENDERER) || '');
+          try { const e = gl.getExtension('WEBGL_debug_renderer_info'); if (e) r = String(gl.getParameter(e.UNMASKED_RENDERER_WEBGL) || r); } catch (e2) { }
+          info = { renderer: r };
+          const lose = gl.getExtension('WEBGL_lose_context'); if (lose) { try { lose.loseContext(); } catch (e3) { } }
+        }
+      } catch (e) { info = null; }
+      this._glProbe = info; return info;
+    },
+    isSoftwareGL(info) { return !!(info && /swiftshader|software|llvmpipe|softpipe|basic render|swangle|lavapipe/i.test(info.renderer)); },
+    chooseBackend() {
+      if (this.preferred === '2d') return 'canvas2d';
+      const info = this.probeGL(); if (!info) return 'canvas2d';
+      if (this.preferred === 'gl') return 'webgl';
+      return this.isSoftwareGL(info) ? 'canvas2d' : 'webgl';
+    },
+
+    /* ---------- 生命周期 ---------- */
+    attach(scene) {
+      this.scene = scene || document.getElementById('game');
+      this._apply();
+      return this;
+    },
+    setBackend(mode) {
+      if (mode !== 'auto' && mode !== 'gl' && mode !== '2d') return this.backend;
+      this.preferred = mode;
+      this.teardown();
+      this._apply();
+      refreshInfoDom();
+      emit('renderer:backend', { backend: this.backend, mode: mode });
+      return this.backend;
+    },
+    teardown() {
+      if (this.gl) { try { const lose = this.gl.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext(); } catch (e) { } }
+      this.gl = null; this._prog = null; this._tex = null; this._buf = null; this._loc = null; this._glLost = false;
+      document.body.classList.remove('lv-gl', 'lv-fx');
+      this.backend = 'off';
+    },
+    _ensureStage() {
+      let st = document.getElementById('lvStage');
+      const fresh = document.createElement('canvas');
+      fresh.id = 'lvStage';
+      fresh.className = 'hidden';
+      if (st && st.parentNode) st.parentNode.replaceChild(fresh, st); else if (this.scene && this.scene.parentNode) this.scene.parentNode.insertBefore(fresh, this.scene.nextSibling);
+      this.stage = fresh;
+      return fresh;
+    },
+    _apply() {
+      let backend = 'canvas2d';
+      try { backend = this.chooseBackend(); } catch (e) { backend = 'canvas2d'; }
+      if (backend === 'webgl') {
+        try {
+          if (!this._initGL()) backend = 'canvas2d';
+        } catch (e) { console.warn('[LVEngine] WebGL 后端初始化失败，回退 Canvas2D：', e); backend = 'canvas2d'; }
+      }
+      if (backend === 'canvas2d') this._init2D();
+    },
+
+    /* ---------- WebGL 后端 ---------- */
+    _initGL() {
+      const st = this._ensureStage();
+      const sc = this.scene;
+      if (sc && sc.width) { st.width = sc.width; st.height = sc.height; }
+      const gl = st.getContext('webgl', { alpha: false, antialias: false, depth: false, stencil: false, premultipliedAlpha: false, preserveDrawingBuffer: false, powerPreference: 'high-performance' });
+      if (!gl) return false;
+      if (!this._compileGL(gl)) return false;
+      this.gl = gl; this.backend = 'webgl';
+      this._glLost = false;
+      const info = this._glProbe;
+      this.glInfo = info ? info.renderer : 'WebGL';
+      st.classList.remove('hidden');
+      document.body.classList.add('lv-fx', 'lv-gl');
+      const self = this;
+      st.addEventListener('webglcontextlost', function (ev) { ev.preventDefault(); self._glLost = true; }, false);
+      st.addEventListener('webglcontextrestored', function () { try { self._compileGL(gl); self._glLost = false; } catch (e) { self.setBackend('2d'); } }, false);
+      gl.viewport(0, 0, st.width, st.height);
+      return true;
+    },
+    _compileGL(gl) {
+      const VS = 'attribute vec2 aPos; varying vec2 vUv; void main(){ vUv = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.0, 1.0); }';
+      const FS = [
+        'precision mediump float;',
+        'varying vec2 vUv;',
+        'uniform sampler2D uTex; uniform vec2 uRes; uniform float uTime; uniform float uDpr;',
+        'uniform float uFx; uniform float uAberr; uniform float uHurt; uniform float uAcid;',
+        'float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }',
+        'float lineAA(float x, float c, float w){ return smoothstep(w, 0.0, abs(x - c)); }',
+        'void main(){',
+        '  vec2 uv = vUv;',
+        '  vec2 q = vec2(vUv.x, 1.0 - vUv.y);',                       // 左上原点
+        '  vec3 col;',
+        '  if (uAberr > 0.01) { vec2 px = vec2(uAberr / uRes.x, 0.0); col.r = texture2D(uTex, uv + px).r; col.g = texture2D(uTex, uv).g; col.b = texture2D(uTex, uv - px).b; }',
+        '  else { col = texture2D(uTex, uv).rgb; }',
+        '  if (uFx > 0.001) {',
+        // 扫描线：每 3 CSS px 一条 1px 暗线
+        '    float slPx = (uRes.y - gl_FragCoord.y) / max(uDpr, 0.5);',
+        '    float sl = smoothstep(1.2, 0.3, mod(slPx, 3.0));',
+        '    col *= 1.0 - uFx * 0.15 * sl;',
+        // 滚动亮带（9s 一循环，自上而下）
+        '    float ry = fract(uTime * 0.111);',
+        '    float band = exp(-pow((q.y - ry) / 0.075, 2.0));',
+        '    col += vec3(0.92, 0.89, 0.80) * band * 0.042 * uFx;',
+        // 胶片颗粒（静态细粒 + 动态粗粒；无混合模式，直接微扰亮度）
+        '    float n1 = hash(gl_FragCoord.xy);',
+        '    float n2 = hash(floor(gl_FragCoord.xy * 0.5) + floor(fract(uTime) * 8.0) * 17.0);',
+        '    col += ((n1 - 0.5) * 0.055 + (n2 - 0.5) * 0.05) * uFx;',
+        // 划痕：两条固定 + 每秒随机一条闪痕
+        '    float sc = lineAA(q.x, 0.1288, 0.0009) * 0.09 + lineAA(q.x, 0.7124, 0.0007) * 0.06;',
+        '    float fl = floor(uTime * 7.0);',
+        '    float fx1 = 0.05 + 0.9 * hash(vec2(fl, 3.1));',
+        '    float fs = step(0.74, hash(vec2(fl, 9.7))) * lineAA(q.x, fx1, 0.0006) * 0.07;',
+        '    col += vec3(0.92, 0.89, 0.80) * (sc + fs) * uFx;',
+        // 暗角（对应原 .fx.vig）
+        '    float dv = length((q - vec2(0.5, 0.48)) / vec2(0.76, 0.74));',
+        '    float vg = smoothstep(0.42, 0.97, dv);',
+        '    col *= 1.0 - vg * uFx * 0.80;',
+        // 调色：S 形微对比 + 暗部偏冷亮部偏暖
+        '    col = mix(col, col * col * (3.0 - 2.0 * col), 0.16 * uFx);',
+        '    col += vec3(-0.006, 0.004, 0.010) * (1.0 - dot(col, vec3(0.333))) * uFx;',
+        '  }',
+        // 受伤红屏 / 酸液绿屏（对应原 #hurtVig / #acidVig）
+        '  float hd = smoothstep(0.30, 0.84, length((q - vec2(0.5, 0.5)) * vec2(1.0, 0.86)));',
+        '  vec3 hurtCol = mix(col, vec3(0.45, 0.025, 0.045) + col * 0.30, hd * 0.90);',
+        '  col = mix(col, hurtCol, clamp(uHurt, 0.0, 1.0));',
+        '  float ad = smoothstep(0.42, 0.95, length(q - vec2(0.5, 0.5)));',
+        '  vec3 acidCol = mix(col, col * 0.72 + vec3(0.30, 0.42, 0.06), ad * 0.55);',
+        '  col = mix(col, acidCol, clamp(uAcid, 0.0, 1.0));',
+        '  gl_FragColor = vec4(col, 1.0);',
+        '}'
+      ].join('\n');
+      function sh(type, src) {
+        const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error('shader: ' + gl.getShaderInfoLog(s));
+        return s;
+      }
+      const prog = gl.createProgram();
+      gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
+      gl.linkProgram(prog);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error('link: ' + gl.getProgramInfoLog(prog));
+      gl.useProgram(prog);
+      const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+      const aPos = gl.getAttribLocation(prog, 'aPos'); gl.enableVertexAttribArray(aPos); gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+      const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+      gl.uniform1i(gl.getUniformLocation(prog, 'uTex'), 0);
+      this._prog = prog; this._buf = buf; this._tex = tex;
+      this._loc = {
+        res: gl.getUniformLocation(prog, 'uRes'), time: gl.getUniformLocation(prog, 'uTime'), dpr: gl.getUniformLocation(prog, 'uDpr'),
+        fx: gl.getUniformLocation(prog, 'uFx'), aberr: gl.getUniformLocation(prog, 'uAberr'),
+        hurt: gl.getUniformLocation(prog, 'uHurt'), acid: gl.getUniformLocation(prog, 'uAcid')
+      };
+      return true;
+    },
+    _presentGL() {
+      const gl = this.gl, sc = this.scene, st = this.stage;
+      if (!gl || this._glLost || !sc) return;
+      if (st.width !== sc.width || st.height !== sc.height) { st.width = Math.max(2, sc.width); st.height = Math.max(2, sc.height); gl.viewport(0, 0, st.width, st.height); }
+      const fb = feedbackLevels();
+      const evac = document.body.classList.contains('evac-mode');
+      const fxL = (typeof view !== 'undefined' ? view.fxLevel : 1);
+      const fx = evac ? 0 : (fxL === 0 ? 0.45 : (fxL === 2 ? 1.12 : 0.9));
+      gl.bindTexture(gl.TEXTURE_2D, this._tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sc);
+      gl.uniform2f(this._loc.res, st.width, st.height);
+      gl.uniform1f(this._loc.dpr, typeof view !== 'undefined' ? view.dpr : 1);
+      gl.uniform1f(this._loc.time, typeof realT !== 'undefined' ? realT : 0);
+      gl.uniform1f(this._loc.fx, fx);
+      gl.uniform1f(this._loc.aberr, evac ? 0 : (fxL === 2 ? 1.0 : (fxL === 1 ? 0.55 : 0)));
+      gl.uniform1f(this._loc.hurt, fb.hurt);
+      gl.uniform1f(this._loc.acid, fb.acid);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    },
+
+    /* ---------- Canvas2D 后端（预烘焙后期层，一次 blit） ---------- */
+    _init2D() {
+      this._ensureStage();          // 保持节点存在但隐藏（2D 后端直接画在主画布上）
+      this.stage.classList.add('hidden');
+      this.gl = null; this.backend = 'canvas2d';
+      this._ovKey = '';
+      document.body.classList.remove('lv-gl');
+      document.body.classList.add('lv-fx');
+    },
+    _noiseTile(seed) {
+      const N = 160, t = document.createElement('canvas'); t.width = N; t.height = N;
+      const x = t.getContext('2d'), id = x.createImageData(N, N); let s = seed >>> 0;
+      for (let i = 0; i < N * N; i++) { s = (s * 1664525 + 1013904223) >>> 0; const v = (s >>> 24); id.data[i * 4] = v; id.data[i * 4 + 1] = v; id.data[i * 4 + 2] = v; id.data[i * 4 + 3] = 255; }
+      x.putImageData(id, 0, 0); return t;
+    },
+    _bakeOverlay(ow, oh, sx, grain) {
+      const c = document.createElement('canvas'); c.width = ow; c.height = oh;
+      const g = c.getContext('2d');
+      // 扫描线：每 3 CSS px 一条 1px 暗线（等效原 .fx.scan：rgba(0,0,0,.26) × opacity .55）
+      const step = Math.max(2, Math.round(3 * sx)), th = Math.max(1, Math.round(sx));
+      g.fillStyle = 'rgba(0,0,0,0.143)';
+      for (let y = 0; y < oh; y += step) g.fillRect(0, y, ow, th);
+      // 划痕（对应原 .fx.scratches）
+      g.fillStyle = 'rgba(235,226,203,0.056)'; g.fillRect(Math.round(ow * 0.1288), 0, Math.max(1, th), oh);
+      g.fillStyle = 'rgba(235,226,203,0.035)'; g.fillRect(Math.round(ow * 0.7124), 0, Math.max(1, th), oh);
+      // 暗角（对应原 .fx.vig：transparent 42% → rgba(0,0,0,.45) 76% → rgba(0,0,0,.82) 100%）
+      const cx = ow / 2, cy = oh * 0.48, R = Math.hypot(ow / 2, oh * 0.52);
+      const vg = g.createRadialGradient(cx, cy, 0, cx, cy, R);
+      vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(0.42, 'rgba(0,0,0,0)');
+      vg.addColorStop(0.76, 'rgba(0,0,0,0.45)'); vg.addColorStop(1, 'rgba(0,0,0,0.82)');
+      g.fillStyle = vg; g.fillRect(0, 0, ow, oh);
+      // 胶片颗粒：烤进离屏层（主循环零开销）
+      if (grain) {
+        const tile = this._noiseTile(grain);
+        g.globalAlpha = 0.06; g.fillStyle = g.createPattern(tile, 'repeat'); g.fillRect(0, 0, ow, oh); g.globalAlpha = 1;
+      }
+      return c;
+    },
+    _bakeScan(ow, oh, sx) {
+      const c = document.createElement('canvas'); c.width = ow; c.height = oh;
+      const g = c.getContext('2d');
+      const step = Math.max(2, Math.round(3 * sx)), th = Math.max(1, Math.round(sx));
+      g.fillStyle = 'rgba(0,0,0,0.143)';
+      for (let y = 0; y < oh; y += step) g.fillRect(0, y, ow, th);
+      return c;
+    },
+    _bake2D(W, H, dpr) {
+      const ow = Math.max(2, Math.round(W * dpr)), oh = Math.max(2, Math.round(H * dpr));
+      const sx = ow / Math.max(1, W);
+      this._ovFullA = this._bakeOverlay(ow, oh, sx, 0x1234 + 7919);
+      const q = (typeof SETTINGS !== 'undefined' && SETTINGS && SETTINGS.quality) || 'mid';
+      this._ovFullB = q === 'low' ? null : this._bakeOverlay(ow, oh, sx, 0xBEEF + 104729);
+      this._ovScan = this._bakeScan(ow, oh, sx);
+      this._ovKey = W + 'x' + H + '@' + dpr;
+    },
+    _present2D() {
+      if (typeof ctx === 'undefined' || typeof view === 'undefined') return;
+      const W = view.w, H = view.h, dpr = view.dpr;
+      const key = W + 'x' + H + '@' + dpr;
+      if (key !== this._ovKey || !this._ovFullA) this._bake2D(W, H, dpr);
+      const g = ctx;
+      const evac = document.body.classList.contains('evac-mode');
+      const fxL = view.fxLevel;
+      g.save(); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+      if (evac) {
+        if (this._ovScan) g.drawImage(this._ovScan, 0, 0, W, H);
+      } else {
+        const useB = this._ovFullB && (((time.frame >> 2) & 1) === 1);
+        const ov = useB ? this._ovFullB : this._ovFullA;
+        if (ov) g.drawImage(ov, 0, 0, W, H);
+        // 滚动亮带（对应原 .fx.scan::after 的 scanRoll 9s）
+        if (fxL > 0) {
+          const y = (((realT * 0.111) % 1.16) - 0.16) * H, bh = H * 0.14;
+          const lg = g.createLinearGradient(0, y, 0, y + bh);
+          lg.addColorStop(0, 'rgba(235,226,203,0)'); lg.addColorStop(0.5, 'rgba(235,226,203,0.045)'); lg.addColorStop(1, 'rgba(235,226,203,0)');
+          g.fillStyle = lg; g.fillRect(0, y, W, bh);
+        }
+      }
+      // 受伤红屏 / 酸液绿屏（对应原 #hurtVig / #acidVig，只有触发时才有开销）
+      const fb = feedbackLevels();
+      if (fb.hurt > 0.004) {
+        const R = Math.hypot(W / 2, H / 2);
+        const rg = g.createRadialGradient(W / 2, H / 2, R * 0.34, W / 2, H / 2, R);
+        rg.addColorStop(0, 'rgba(170,8,18,0)'); rg.addColorStop(0.667, 'rgba(170,8,18,0.62)'); rg.addColorStop(1, 'rgba(120,0,6,0.92)');
+        g.globalAlpha = Math.min(1, fb.hurt); g.fillStyle = rg; g.fillRect(0, 0, W, H); g.globalAlpha = 1;
+      }
+      if (fb.acid > 0.004) {
+        const R = Math.hypot(W / 2, H / 2);
+        const rg = g.createRadialGradient(W / 2, H / 2, R * 0.46, W / 2, H / 2, R);
+        rg.addColorStop(0, 'rgba(150,210,40,0)'); rg.addColorStop(1, 'rgba(150,210,40,0.42)');
+        g.globalAlpha = Math.min(1, fb.acid); g.fillStyle = rg; g.fillRect(0, 0, W, H); g.globalAlpha = 1;
+      }
+      g.restore();
+    },
+
+    /* ---------- 对外接口 ---------- */
+    present() {
+      if (this.backend === 'webgl') this._presentGL();
+      else if (this.backend === 'canvas2d') this._present2D();
+    },
+    onResize() {
+      if (this.backend === 'webgl' && this.gl && this.stage && this.scene) {
+        this.stage.width = Math.max(2, this.scene.width); this.stage.height = Math.max(2, this.scene.height);
+        this.gl.viewport(0, 0, this.stage.width, this.stage.height);
+      }
+      // 2D 后端在下一帧 present 时按 view 尺寸自动重烘焙
+    },
+    label() { return this.backend === 'webgl' ? 'WebGL 后处理合成' : (this.backend === 'canvas2d' ? 'Canvas2D 合成 · 内嵌胶片后期层' : '未初始化'); },
+    stats() { return { backend: this.backend, preferred: this.preferred, glRenderer: this.glInfo || (this._glProbe && this._glProbe.renderer) || '' }; }
+  };
+  define('renderer', renderer);
+
+  /** 读取游戏写入到 DOM 的受伤 / 酸液反馈强度（0..1），供两个后端共用 */
+  function feedbackLevels() {
+    let hurt = 0, acid = 0;
+    try {
+      const hv = document.getElementById('hurtVig'), av = document.getElementById('acidVig');
+      if (hv) hurt = parseFloat(hv.style.opacity) || 0;
+      if (av) acid = parseFloat(av.style.opacity) || 0;
+    } catch (e) { }
+    return { hurt: hurt < 0 ? 0 : hurt, acid: acid < 0 ? 0 : acid };
+  }
+
+  /* ------------------------------------------------------------------ Profiler */
+  const profiler = {
+    avg: { update: 0, render: 0, present: 0, total: 0 }, last: { update: 0, render: 0, present: 0, total: 0, steps: 0 },
+    samples: 0, overlayOn: false, _el: null, _lastPaint: 0,
+    endFrame(m) {
+      const a = this.avg, k = 0.08;
+      a.update += (m.update - a.update) * k; a.render += (m.render - a.render) * k;
+      a.present += (m.present - a.present) * k; a.total += (m.total - a.total) * k;
+      this.last = m; this.samples++;
+      if (this.overlayOn && m.now - this._lastPaint > 240) { this._lastPaint = m.now; this._paint(m); }
+    },
+    _ensureEl() {
+      if (this._el) return this._el;
+      const el = document.createElement('div'); el.id = 'lvPerf'; el.style.display = 'none';
+      document.body.appendChild(el); this._el = el; return el;
+    },
+    _paint(m) {
+      const el = this._ensureEl(), a = this.avg;
+      el.textContent = NAME + ' v' + VERSION + ' · ' + (renderer.backend === 'webgl' ? 'WebGL' : 'Canvas2D') + ' · ' + time.fps.toFixed(0) + ' fps' +
+        ' · ' + a.total.toFixed(1) + 'ms (U ' + a.update.toFixed(1) + ' / R ' + a.render.toFixed(1) + ' / P ' + a.present.toFixed(1) + ')' +
+        ' · 步 ' + m.steps + ' · ' + scenes.current + ' · dpr ' + view.dpr.toFixed(2);
+    },
+    overlay(show) {
+      this.overlayOn = !!show;
+      const el = this._ensureEl(); el.style.display = show ? 'block' : 'none';
+      return this.overlayOn;
+    },
+    snapshot() {
+      const a = this.avg;
+      return {
+        engine: NAME, version: VERSION, fps: +time.fps.toFixed(1), backend: renderer.backend, preferred: renderer.preferred,
+        glRenderer: renderer.glInfo || ((renderer._glProbe && renderer._glProbe.renderer) || ''),
+        scene: scenes.current, sceneLabel: scenes.label(), fixedStepMs: +(time.fixed * 1000).toFixed(2), maxSteps: time.maxSteps,
+        frame: time.frame, samples: this.samples,
+        avgMs: { update: +a.update.toFixed(3), render: +a.render.toFixed(3), present: +a.present.toFixed(3), total: +a.total.toFixed(3) },
+        lastSteps: this.last.steps || 0, dpr: +view.dpr.toFixed(3), fxLevel: view.fxLevel, quality: SETTINGS.quality,
+        ov: !!(renderer._ovFullA)
+      };
+    }
+  };
+  define('profiler', profiler);
+
+  /* ------------------------------------------------------------------ Loop */
+  const loop = {
+    running: false, game: null, _bound: null, _capLast: 0,
+    setGame(g) { this.game = g || null; return this; },
+    start() {
+      if (this.running) return;
+      this.running = true;
+      const self = this;
+      time.resync(performance.now());
+      this._capLast = 0;
+      this._bound = function (now) { self._tick(now); };
+      requestAnimationFrame(this._bound);
+    },
+    stop() { this.running = false; },
+    _tick(now) {
+      if (!this.running) return;
+      requestAnimationFrame(this._bound);
+      // —— 引擎级帧率上限 ——
+      const fpsCap = (typeof SETTINGS !== 'undefined' && SETTINGS && SETTINGS.fps | 0) || 0;
+      if (fpsCap > 0) { const minIv = 1000 / fpsCap; if (now - this._capLast < minIv - 0.6) return; }
+      this._capLast = now;
+      // —— 时钟 ——
+      if (!time.last) time.last = now;
+      let rawMs = now - time.last; time.last = now;
+      if (rawMs < 0) rawMs = 0;
+      const rawDt = rawMs / 1000;
+      const dt = rawDt > 0.05 ? 0.05 : rawDt;
+      time.rawDt = rawDt; time.tickDt = dt; time.frame++; time.time += dt;
+      time._sample(rawMs, now);
+      // —— 场景同步 ——
+      try { scenes.sync(); } catch (e) { }
+      // —— 固定时间步：逻辑按 1/60s 整数步推进 ——
+      time.acc += dt;
+      let steps = 0;
+      const t0 = performance.now();
+      const g = this.game;
+      while (time.acc >= time.fixed - 1e-6 && steps < time.maxSteps) {
+        time.acc -= time.fixed; steps++;
+        if (g && g.update) g.update(time.fixed);
+      }
+      if (time.acc > time.fixed * 2) time.acc = 0;          // 追不上就丢弃积压，避免螺旋卡顿
+      time.steps = steps;
+      const t1 = performance.now();
+      if (g && g.render) g.render(dt, rawDt);
+      const t2 = performance.now();
+      try { renderer.present(); } catch (e) { if (!this._warned) { this._warned = true; console.error('[LVEngine] present error:', e); } }
+      const t3 = performance.now();
+      window.__lambFrames = (window.__lambFrames || 0) + 1;
+      profiler.endFrame({ update: t1 - t0, render: t2 - t1, present: t3 - t2, total: t3 - t0, steps: steps, now: now });
+    }
+  };
+  define('loop', loop);
+
+  /* ------------------------------------------------------------------ 引擎信息（设置面板 / 调试） */
+  function refreshInfoDom() {
+    try {
+      const el = document.getElementById('engineInfo');
+      if (!el) return;
+      const glTxt = renderer.backend === 'webgl' ? ('WebGL 后处理合成' + (renderer.glInfo ? ' · ' + renderer.glInfo.slice(0, 42) : ''))
+        : 'Canvas2D 合成 + 内嵌胶片后期层' + (renderer.preferred === 'auto' && renderer.isSoftwareGL(renderer._glProbe) ? '（检测到软件渲染，自动选用 2D 后端）' : '');
+      el.textContent = NAME + ' v' + VERSION + ' · 渲染后端：' + glTxt + ' · 固定时间步 ' + Math.round(1 / time.fixed) + 'Hz · 逻辑子步 ≤ ' + time.maxSteps + ' · 场景：';
+    } catch (e) { }
+  }
+
+  function info() {
+    const snap = profiler.snapshot();
+    snap.infoDom = (function () { const el = document.getElementById('engineInfo'); return el ? el.textContent : ''; })();
+    return snap;
+  }
+
+  /* ------------------------------------------------------------------ Boot */
+  let booted = false;
+  function hookDom() {
+    try {
+      refreshInfoDom();
+      setInterval(function () {
+        const el = document.getElementById('engineInfo');
+        if (el) el.textContent = el.textContent.replace(/场景：.*$/, '场景：' + scenes.label());
+      }, 800);
+    } catch (e) { }
+  }
+  function boot() {
+    if (booted) return; booted = true;
+    const sc = document.getElementById('game');
+    if (sc) renderer.attach(sc);
+    hookDom();
+    emit('engine:ready', { version: VERSION });
+  }
+
+  const LVEngine = {
+    NAME: NAME, version: VERSION,
+    define: define, get: get, on: on, off: off, emit: emit,
+    Pool: Pool,
+    time: time, loop: loop, scenes: scenes, renderer: renderer, profiler: profiler,
+    info: info, refreshInfoDom: refreshInfoDom,
+    modules: function () { return Object.keys(modules); }
+  };
+  window.LVEngine = LVEngine;
+
+  if (document.readyState === 'loading' && document.body) boot();
+  else if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+
+  return LVEngine;
+})();
+</script>
 <script>
 /* ==================== audio.js ==================== */
 /* ============================================================
@@ -10914,6 +11514,7 @@ function resizeView() {
   view.dpr = Math.max(0.5, Math.min(2.6, view.baseDpr * qp.scale * view.quality));
   canvas.width = Math.max(2, Math.round(view.w * view.dpr));
   canvas.height = Math.max(2, Math.round(view.h * view.dpr));
+  if (typeof LVEngine !== 'undefined' && LVEngine && LVEngine.renderer && LVEngine.renderer.backend !== 'off') LVEngine.renderer.onResize();
   const minZoom = view.w < view.h ? 1.12 : 0.56;
   view.zoom = clamp(Math.min(view.w / 1000, view.h / 570), minZoom, 1.6);
 }
@@ -22592,18 +23193,11 @@ function adaptQuality(rawDt, now) {
     resizeView();
   }
 }
-function frame(now) {
-  requestAnimationFrame(frame);
-  // 帧率上限：未到间隔直接跳过本帧的更新与渲染（rAF 继续排队）
-  const fpsCap = SETTINGS.fps | 0;
-  if (fpsCap > 0) { const minIv = 1000 / fpsCap; if (now - lastFrameT < minIv - 0.6) return; }
-  window.__lambFrames = (window.__lambFrames || 0) + 1;
-  if (!lastFrameT) lastFrameT = now;
-  const rawDt = (now - lastFrameT) / 1000; lastFrameT = now;
-  let dt = rawDt;
-  if (dt < 0) dt = 0; if (dt > 0.05) dt = 0.05;
-  realT += dt;
-  adaptQuality(rawDt, now);
+/* ------------------------------------------------------------
+   主循环：由自研引擎 LVEngine.loop 接管（固定时间步 1/60s + 帧率上限节流 +
+   update/render/present 三阶段剖析），这里只保留两段游戏回调。
+   ------------------------------------------------------------ */
+function gameUpdate(dt) {
   if (appState === 'playing' && G) {
     updateGame(dt);
     if (G && G.dialog && appState === 'playing') tickDialog(dt);
@@ -22611,7 +23205,34 @@ function frame(now) {
   } else if (appState === 'dead' || appState === 'win') {
     if (G) applyScreenFeedback();
   }
+}
+function gameRender(dt, rawDt) {
+  realT += dt;
+  adaptQuality(rawDt, performance.now());
   render(dt);
+  lastFrameT = performance.now();
+}
+function startEngineLoop() {
+  lastFrameT = performance.now();
+  if (typeof LVEngine !== 'undefined' && LVEngine && LVEngine.loop) {
+    LVEngine.loop.setGame({ update: gameUpdate, render: gameRender });
+    LVEngine.loop.start();
+    return;
+  }
+  // 兜底（引擎脚本缺失时才走旧 rAF 循环）
+  requestAnimationFrame(frame);
+}
+function frame(now) {
+  requestAnimationFrame(frame);
+  const fpsCap = SETTINGS.fps | 0;
+  if (fpsCap > 0) { const minIv = 1000 / fpsCap; if (now - lastFrameT < minIv - 0.6) return; }
+  window.__lambFrames = (window.__lambFrames || 0) + 1;
+  if (!lastFrameT) lastFrameT = now;
+  const rawDt = (now - lastFrameT) / 1000; lastFrameT = now;
+  let dt = rawDt;
+  if (dt < 0) dt = 0; if (dt > 0.05) dt = 0.05;
+  gameUpdate(dt);
+  gameRender(dt, rawDt);
 }
 
 function updateMenuClock() {
@@ -22635,8 +23256,7 @@ function initUI() {
     E('hud').classList.add('hidden');
     hideAllOverlays();
     startBase({ quiet: true, fromLoad: true });
-    lastFrameT = performance.now();
-    requestAnimationFrame(frame);
+    startEngineLoop();
     return;
   }
   // 进入菜单
@@ -22645,8 +23265,7 @@ function initUI() {
   hideAllOverlays();
   E('menu').classList.remove('hidden');
   E('menu').classList.add('enter');
-  lastFrameT = performance.now();
-  requestAnimationFrame(frame);
+  startEngineLoop();
 }
 
 /* ============================================================
@@ -22782,6 +23401,11 @@ window.LV_DEBUG = {
   hurt(n) { if (G && G.player.alive) damagePlayer(n, G.player.x + 30, G.player.y, 'debug'); return G.player ? G.player.hp : null; },
   setTouchMode(v) { if (v) enableTouchMode(); else disableTouchMode(); },
   forceFinishBoss() { if (G && G.boss && G.boss.hp > 0) { G.boss.hp = 1; startBossDeath(G.boss); } },
+  // —— LVEngine 调试接口 ——
+  engine: () => LVEngine.info(),
+  engineOverlay(v) { return LVEngine.profiler.overlay(v === undefined ? !LVEngine.profiler.overlayOn : v); },
+  setBackend(b) { return LVEngine.renderer.setBackend(b); },
+  engineScenes: () => ({ current: LVEngine.scenes.current, label: LVEngine.scenes.label(), all: Object.keys(LVEngine.scenes.defs) }),
   startBoss() { if (G) { this.gotoZone(4); } },
   // 传送到 BOSS 前的祭坛前厅补给点（不跨红线，不触发 BOSS 战）
   toSupply() {

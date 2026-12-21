@@ -14,16 +14,20 @@ import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.Toast;
 
 /**
- * 血羔晚祷 · LAMB VESPERS —— 原生 Android 外壳（单 Activity，零第三方依赖）
+ * 血羔晚祷 · LAMB VESPERS —— 原生 Android 外壳 v1.1.0（在线页面版，单 Activity，零第三方依赖）
  *
- * · 离线运行：游戏单文件 index.html 打包在 assets/ 中，全程不需要网络、不申请 INTERNET 权限
+ * · 在线页面：启动即加载 GitHub Pages 托管的游戏页面（https://qwertyuio12378.github.io/lamb-vespers/），
+ *   网页更新后 App 无需重新安装即可玩到最新版本；HTTP 缓存 + localStorage 本地存档照常工作
+ * · 断网兜底：主框架加载失败（无网络 / 超时 / HTTP 错误）时自动回退到 assets/ 内嵌离线版并 Toast 提示
  * · 横屏锁定（sensorLandscape，正反横屏均可）、沉浸式全屏、刘海/挖孔屏铺满、屏幕常亮
  * · 系统返回键：先作为 ESC 交给游戏（关面板 / 暂停 / 返回上一级），在最外层菜单时切到后台而不是杀进程
  * · 切到后台自动暂停并把暂停菜单留住，同时挂起 WebView 定时器省电；回到前台恢复
@@ -31,11 +35,17 @@ import android.widget.FrameLayout;
  */
 public class MainActivity extends Activity {
 
-    private static final String GAME_URL = "file:///android_asset/index.html";
+    /** 线上游戏页面（GitHub Pages 托管） */
+    private static final String ONLINE_URL = "https://qwertyuio12378.github.io/lamb-vespers/";
+    private static final String ONLINE_ORIGIN = "https://qwertyuio12378.github.io/lamb-vespers";
+    /** 断网兜底：assets 内嵌离线版 */
+    private static final String FALLBACK_URL = "file:///android_asset/index.html";
     private static final int BG_COLOR = 0xFF040605;
 
     private WebView webView;
     private FrameLayout root;
+    private volatile boolean fallbackTried = false;
+    private volatile boolean showingFallback = false;
 
     /** 页面加载完成后注入：暴露原生返回键要调用的入口，并给 <html> 打上 native-app 标记 */
     private static final String JS_INJECT =
@@ -95,11 +105,11 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setDatabaseEnabled(true);
-        s.setAllowFileAccess(true);
+        s.setAllowFileAccess(true);            // 兜底离线版从 file:///android_asset 加载
         s.setAllowContentAccess(false);
         s.setAllowFileAccessFromFileURLs(false);
         s.setAllowUniversalAccessFromFileURLs(false);
-        s.setBlockNetworkLoads(true);          // 彻底离线：禁止任何网络子资源
+        s.setBlockNetworkLoads(false);         // 在线页面需要联网加载
         s.setLoadsImagesAutomatically(true);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setSupportZoom(false);
@@ -112,21 +122,49 @@ public class MainActivity extends Activity {
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
 
         webView.setWebViewClient(new WebViewClient() {
+            private boolean allowedUrl(String url) {
+                return url != null && (url.startsWith(ONLINE_ORIGIN) || url.startsWith(ONLINE_URL)
+                        || url.startsWith("file:///android_asset/") || url.startsWith("about:"));
+            }
+
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 String url = request.getUrl() != null ? request.getUrl().toString() : "";
-                return !(url.startsWith("file:///android_asset/") || url.startsWith("about:"));
+                return !allowedUrl(url);
             }
 
             @SuppressWarnings("deprecation")
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
-                return !(url == null || url.startsWith("file:///android_asset/") || url.startsWith("about:"));
+                return !allowedUrl(url);
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
                 view.evaluateJavascript(JS_INJECT, null);
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                super.onReceivedError(view, request, error);
+                if (Build.VERSION.SDK_INT >= 21 && request != null && request.isForMainFrame()) {
+                    switchToFallback("网络不可用");
+                }
+            }
+
+            @SuppressWarnings("deprecation")
+            @Override
+            public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
+                super.onReceivedError(view, errorCode, description, failingUrl);
+                if (Build.VERSION.SDK_INT < 21) switchToFallback("网络不可用");
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest request, android.webkit.WebResourceResponse errorResponse) {
+                super.onReceivedHttpError(view, request, errorResponse);
+                if (request != null && request.isForMainFrame() && errorResponse != null && errorResponse.getStatusCode() >= 400) {
+                    switchToFallback("页面访问失败 (" + errorResponse.getStatusCode() + ")");
+                }
             }
         });
         webView.setWebChromeClient(new WebChromeClient());
@@ -135,7 +173,26 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(root);
 
-        webView.loadUrl(GAME_URL);
+        webView.loadUrl(ONLINE_URL);
+    }
+
+    /** 主框架加载失败：回退到 assets 内嵌离线版（只尝试一次，避免死循环） */
+    private void switchToFallback(final String reason) {
+        if (fallbackTried || showingFallback || webView == null) return;
+        fallbackTried = true;
+        showingFallback = true;
+        webView.post(new Runnable() {
+            @Override
+            public void run() {
+                if (webView == null) return;
+                webView.stopLoading();
+                webView.loadUrl(FALLBACK_URL);
+                try {
+                    Toast.makeText(MainActivity.this, reason + "，已切换到离线版本", Toast.LENGTH_LONG).show();
+                } catch (Exception ignored) {
+                }
+            }
+        });
     }
 
     // ---------------------------------------------------------------- 沉浸式全屏
