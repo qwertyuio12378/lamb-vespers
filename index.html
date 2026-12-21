@@ -1144,7 +1144,7 @@ body.lv-gl #game{visibility:hidden}
 body.lv-fx .fx{display:none}
 body.lv-fx #hurtVig,body.lv-fx #acidVig{display:none}
 .set-desc.engine-info{line-height:1.55;color:var(--paper-dim);word-break:break-word}
-#setEngineOverlay{margin-top:6px}
+#setEngineDrs,#setEngineOverlay{margin-top:6px}
 .set-desc.engine-info b{color:var(--acid);font-weight:700}
 #lvPerf{position:fixed;left:50%;top:6px;transform:translateX(-50%);z-index:9999;pointer-events:none;font:700 11px/1.45 "Courier New",monospace;color:#d8f5c8;background:rgba(6,10,8,.74);border:1px solid rgba(195,234,77,.38);border-radius:6px;padding:4px 10px;white-space:pre;letter-spacing:.02em;text-shadow:0 1px 0 #000}
 
@@ -1604,6 +1604,10 @@ body.lv-fx #hurtVig,body.lv-fx #acidVig{display:none}
               <button type="button" data-eb="gl">WebGL</button>
               <button type="button" data-eb="2d">Canvas2D</button>
             </div>
+            <div class="set-opts" id="setEngineDrs" role="group" aria-label="动态分辨率">
+              <button type="button" data-drs="1">动态分辨率：开</button>
+              <button type="button" data-drs="0">动态分辨率：关</button>
+            </div>
             <div class="set-opts" id="setEngineOverlay" role="group" aria-label="性能浮层">
               <button type="button" data-ov="0">性能浮层：关</button>
               <button type="button" data-ov="1">性能浮层：开</button>
@@ -1687,19 +1691,21 @@ body.lv-fx #hurtVig,body.lv-fx #acidVig{display:none}
      · Time     固定时间步时钟（1/60s 逻辑步 + 帧率上限节流 + FPS 统计）
      · Loop     requestAnimationFrame 调度器（update × N → render → present）
      · Scenes   场景管理器（attract / chapter / base / road / interior / evac3d / boat …）
+                 + 场景级内部分辨率 renderScale
+     · DRS      动态分辨率缩放：按帧时间（JS 工时 + 帧间隔）在游戏场景内自动升降内部分辨率
      · Renderer 双后端合成器
                  - WebGL 后端：整屏着色器后处理（扫描线 / 胶片颗粒 / 暗角 / 划痕 /
                    滚动亮带 / 色散 / 调色 / 受伤红屏 / 酸液绿屏），GPU 合成
                  - Canvas2D 后端：预烘焙离屏后期层一次 blit（替代 4 层 DOM 混合特效），
                    给软渲染 / 低端 WebView 兜底
-     · Profiler 分阶段耗时（update / render / present）+ 可选性能浮层
+     · Profiler 分阶段耗时（update / render / present）+ 帧时间遥测（p95 / p99 / 1% low / 卡顿计数）+ 可选性能浮层
      · Pool     通用对象池
    全局单例：window.LVEngine
    ============================================================ */
 const LVEngine = (function () {
   'use strict';
 
-  const VERSION = '1.1.1';
+  const VERSION = '1.2.0';
   const NAME = 'LVEngine';
 
   /* ------------------------------------------------------------------ Kernel */
@@ -1754,13 +1760,13 @@ const LVEngine = (function () {
     set(name, detail) {
       if (name === this.current) return;
       const prev = this.current, pd = this.defs[prev], nd = this.defs[name];
+      const before = this.scale();
       if (pd && typeof pd.exit === 'function') { try { pd.exit(); } catch (e) { console.error(e); } }
       this.current = name; this.changedAt = performance.now();
+      // 切场景：动态分辨率回到 1× 重新采样（新场景负载不同）；若系数回落已触发重建则不再重复，否则按新旧场景有效缩放差异决定
+      const rsResized = drs.reset();
       if (nd && typeof nd.enter === 'function') { try { nd.enter(); } catch (e) { console.error(e); } }
-      // 场景渲染缩放变化 → 通知视图重新计算内部分辨率（Canvas2D 后端会自动重烘焙后期层，WebGL 后端同步纹理尺寸）
-      const sPrev = pd && typeof pd.renderScale === 'number' ? pd.renderScale : 1;
-      const sNext = nd && typeof nd.renderScale === 'number' ? nd.renderScale : 1;
-      if (sPrev !== sNext && typeof resizeView === 'function' && typeof view !== 'undefined') { try { resizeView(); } catch (e) { } }
+      if (!rsResized && before !== this.scale() && typeof resizeView === 'function' && typeof view !== 'undefined') { try { resizeView(); } catch (e) { } }
       emit('scene:change', { from: prev, to: name, detail: detail || null });
     },
     /** 读取游戏状态，归一出当前场景 */
@@ -1783,9 +1789,84 @@ const LVEngine = (function () {
     },
     label() { const d = this.defs[this.current]; return (d && d.label) || this.current; },
     is(name) { return this.current === name; },
-    /** 场景级内部渲染缩放（<1 = 降内部分辨率，背景由 CSS 拉伸；DOM 文字不受影响） */
-    scale() { const d = this.defs[this.current]; const s = d && d.renderScale; return (typeof s === 'number' && s > 0.3 && s <= 1) ? s : 1; }
+    /** 场景自带的基础渲染缩放（不含动态分辨率） */
+    baseScale() { const d = this.defs[this.current]; const s = d && d.renderScale; return (typeof s === 'number' && s > 0.3 && s <= 1) ? s : 1; },
+    /** 场景有效渲染缩放 = 场景基础缩放 × 动态分辨率系数（<1 = 降内部分辨率，画面由 CSS 拉伸；DOM 文字不受影响） */
+    scale() { const b = this.baseScale(); return Math.max(0.3, Math.min(1, b * (drs.enabled ? drs.scale : 1))); }
   };
+
+  /* ------------------------------------------------------------------ DRS 动态分辨率缩放
+     只看「游戏场景」（场景表 gameplay:true 且 appState==='playing'）。每 30 帧结算一个窗口：
+       · 慢：JS 工时均值 > 预算×0.92，或帧间隔均值 > 预算×1.25（丢帧了）→ 内部分辨率 -0.08
+       · 快：工时 < 预算×0.45 且帧间隔 < 预算×1.05，且连续 2 个窗口都富余 → 内部分辨率 +0.04
+     降得快、升得慢：下调立即生效（冷却 900ms），上调需连续 2 个快窗口 + 3000ms 冷却。
+     预算 = 1000 / min(fpsCap, 60)（30/45 帧上限按对应预算，60 以上统一按 60Hz 预算防误判）。
+     滞回区间（间隔 1.05× ~ 1.25×）避免在临界帧率来回抖动；切场景 / 改画质 / 改帧率时重置为 1×。 */
+  const drs = {
+    enabled: true, scale: 1, min: 0.55, max: 1, downStep: 0.08, upStep: 0.04,
+    window: 30, slowWork: 0.92, slowInterval: 1.25, fastWork: 0.45, fastInterval: 1.05, upStreak: 2,
+    cooldownDown: 900, cooldownUp: 3000,
+    _n: 0, _work: 0, _int: 0, _coolUntil: 0, _fastStreak: 0, _downs: 0, _ups: 0, _lastReason: '',
+    budget() {
+      const cap = (typeof SETTINGS !== 'undefined' && SETTINGS && (SETTINGS.fps | 0)) || 0;
+      return 1000 / (cap > 0 && cap < 60 ? cap : 60);
+    },
+    active() {
+      if (!this.enabled) return false;
+      const d = scenes.defs[scenes.current];
+      return !!(d && d.gameplay) && typeof appState !== 'undefined' && appState === 'playing';
+    },
+    /** 复位为 1×；若之前处于降分辨率状态，立即重建画布让 view.dpr 同步回来（返回是否已触发） */
+    reset() {
+      const was = this.enabled ? this.scale : 1;
+      this.scale = 1; this._n = 0; this._work = 0; this._int = 0; this._coolUntil = 0; this._fastStreak = 0;
+      if (was !== 1 && typeof resizeView === 'function' && typeof view !== 'undefined') { try { resizeView(); } catch (e) { } return true; }
+      return false;
+    },
+    setEnabled(v) {
+      v = !!v;
+      if (v === this.enabled) return this.enabled;
+      this.enabled = v; this.reset(); refreshInfoDom();
+      emit('drs:change', { enabled: this.enabled, scale: this.scale });
+      if (typeof resizeView === 'function' && typeof view !== 'undefined') { try { resizeView(); } catch (e) { } }
+      return this.enabled;
+    },
+    /** 喂一帧样本：workMs = JS 工时（update+render+present），intervalMs = 距上一帧的真实间隔 */
+    feed(workMs, intervalMs) {
+      if (!this.active()) { this._n = 0; this._work = 0; this._int = 0; return; }
+      if (!(workMs >= 0) || !(intervalMs > 0) || intervalMs > 150) { this._n = 0; this._work = 0; this._int = 0; return; }   // 切后台 / 大卡顿尖峰不参与结算
+      this._work += workMs; this._int += intervalMs; this._n++;
+      if (this._n < this.window) return;
+      const work = this._work / this._n, interval = this._int / this._n;
+      this._work = 0; this._int = 0; this._n = 0;
+      const now = performance.now(), budget = this.budget();
+      const slow = work > budget * this.slowWork || interval > budget * this.slowInterval;
+      const fast = work < budget * this.fastWork && interval < budget * this.fastInterval;
+      this._fastStreak = fast ? (this._fastStreak + 1) : 0;
+      if (slow && this.scale > this.min + 1e-6 && now >= this._coolUntil) {
+        this.scale = Math.max(this.min, Math.round((this.scale - this.downStep) * 100) / 100);
+        this._coolUntil = now + this.cooldownDown; this._downs++; this._fastStreak = 0;
+        this._lastReason = 'slow ' + work.toFixed(1) + 'ms / 间隔 ' + interval.toFixed(1) + 'ms';
+        this._commit();
+      } else if (fast && this._fastStreak >= this.upStreak && this.scale < this.max - 1e-6 && now >= this._coolUntil) {
+        this.scale = Math.min(this.max, Math.round((this.scale + this.upStep) * 100) / 100);
+        this._coolUntil = now + this.cooldownUp; this._ups++;
+        this._lastReason = 'fast ' + work.toFixed(1) + 'ms / 间隔 ' + interval.toFixed(1) + 'ms';
+        this._commit();
+      }
+    },
+    _commit() {
+      emit('drs:change', { enabled: this.enabled, scale: this.scale, reason: this._lastReason });
+      if (typeof resizeView === 'function' && typeof view !== 'undefined') { try { resizeView(); } catch (e) { } }
+    },
+    stats() {
+      return {
+        enabled: this.enabled, active: this.active(), scale: this.scale, base: scenes.baseScale(), effective: scenes.scale(),
+        min: this.min, max: this.max, downs: this._downs, ups: this._ups, budgetMs: +this.budget().toFixed(1), lastReason: this._lastReason
+      };
+    }
+  };
+  define('drs', drs);
   scenes.define('boot', { label: '启动' })
     .define('attract', { label: '大厅 / 序幕', renderScale: 0.75 })
     .define('chapter', { label: '章节战斗', gameplay: true })
@@ -2150,6 +2231,31 @@ const LVEngine = (function () {
     } catch (e) { return false; }
   }
 
+  /* ------------------------------------------------------------------ 帧时间遥测（pacing）
+     最近 180 帧的帧间隔环形缓冲：均值 / p95 / p99 / 1% low（最慢 1% 帧的平均帧率）/ 卡顿次数（> 1.5× 预算） */
+  const pacing = { cap: 180, raw: new Float32Array(180), work: new Float32Array(180), n: 0, idx: 0, total: 0, hitches: 0 };
+  function pacingPush(rawMs, workMs) {
+    pacing.raw[pacing.idx] = rawMs; pacing.work[pacing.idx] = workMs;
+    pacing.idx = (pacing.idx + 1) % pacing.cap; if (pacing.n < pacing.cap) pacing.n++;
+    pacing.total++;
+    if (rawMs > drs.budget() * 1.5) pacing.hitches++;
+  }
+  function pacingStats() {
+    if (!pacing.n) return { samples: 0, window: 0, avgMs: 0, p95Ms: 0, p99Ms: 0, maxMs: 0, fps: 0, low1Fps: 0, hitches: 0, hitchRate: 0, avgWorkMs: 0 };
+    const arr = [], wa = []; let sum = 0, wsum = 0;
+    for (let i = 0; i < pacing.n; i++) { const v = pacing.raw[i]; arr.push(v); sum += v; const w = pacing.work[i]; wa.push(w); wsum += w; }
+    arr.sort(function (a, b) { return a - b; });
+    const pick = function (q) { return arr[Math.min(arr.length - 1, Math.floor(q * (arr.length - 1)))]; };
+    const k = Math.max(1, Math.round(arr.length * 0.01));
+    let slow = 0; for (let i = 0; i < k; i++) slow += arr[arr.length - 1 - i];
+    const avg = sum / arr.length;
+    return {
+      samples: pacing.total, window: pacing.n, avgMs: +avg.toFixed(2), p95Ms: +pick(0.95).toFixed(2), p99Ms: +pick(0.99).toFixed(2),
+      maxMs: +arr[arr.length - 1].toFixed(2), fps: +(1000 / Math.max(0.01, avg)).toFixed(1), low1Fps: +(1000 / Math.max(0.01, slow / k)).toFixed(1),
+      avgWorkMs: +(wsum / arr.length).toFixed(2), hitches: pacing.hitches, hitchRate: +(1000 * pacing.hitches / Math.max(1, pacing.total)).toFixed(2)
+    };
+  }
+
   /* ------------------------------------------------------------------ Profiler */
   const profiler = {
     avg: { update: 0, render: 0, present: 0, total: 0 }, last: { update: 0, render: 0, present: 0, total: 0, steps: 0 },
@@ -2159,6 +2265,7 @@ const LVEngine = (function () {
       a.update += (m.update - a.update) * k; a.render += (m.render - a.render) * k;
       a.present += (m.present - a.present) * k; a.total += (m.total - a.total) * k;
       this.last = m; this.samples++;
+      pacingPush(m.rawMs > 0 ? m.rawMs : m.total, m.total);
       if (this.overlayOn && m.now - this._lastPaint > 240) { this._lastPaint = m.now; this._paint(m); }
     },
     _ensureEl() {
@@ -2167,10 +2274,10 @@ const LVEngine = (function () {
       document.body.appendChild(el); this._el = el; return el;
     },
     _paint(m) {
-      const el = this._ensureEl(), a = this.avg;
+      const el = this._ensureEl(), a = this.avg, p = pacingStats();
       el.textContent = NAME + ' v' + VERSION + ' · ' + (renderer.backend === 'webgl' ? 'WebGL' : 'Canvas2D') + ' · ' + time.fps.toFixed(0) + ' fps' +
-        ' · ' + a.total.toFixed(1) + 'ms (U ' + a.update.toFixed(1) + ' / R ' + a.render.toFixed(1) + ' / P ' + a.present.toFixed(1) + ')' +
-        ' · 步 ' + m.steps + ' · ' + scenes.current + ' · dpr ' + view.dpr.toFixed(2);
+        ' · 1% ' + p.low1Fps.toFixed(0) + ' · ' + a.total.toFixed(1) + 'ms (U ' + a.update.toFixed(1) + ' / R ' + a.render.toFixed(1) + ' / P ' + a.present.toFixed(1) + ')' +
+        ' · 步 ' + m.steps + ' · ' + scenes.current + ' · ×' + scenes.scale().toFixed(2) + ' · dpr ' + view.dpr.toFixed(2) + (drs.enabled ? (' · 动态×' + drs.scale.toFixed(2)) : '');
     },
     overlay(show) {
       this.overlayOn = !!show;
@@ -2187,6 +2294,7 @@ const LVEngine = (function () {
         avgMs: { update: +a.update.toFixed(3), render: +a.render.toFixed(3), present: +a.present.toFixed(3), total: +a.total.toFixed(3) },
         lastSteps: this.last.steps || 0, dpr: +view.dpr.toFixed(3), fxLevel: view.fxLevel, quality: SETTINGS.quality,
         sceneScale: scenes.scale(),
+        drs: drs.stats(), pacing: pacingStats(),
         ov: !!(renderer._ovFullA), loopRunning: !!loop.running, modules: Object.keys(modules),
         render: renderer.stats()
       };
@@ -2261,7 +2369,9 @@ const LVEngine = (function () {
       try { renderer.present(); } catch (e) { if (!this._warned) { this._warned = true; console.error('[LVEngine] present error:', e); } }
       const t3 = performance.now();
       window.__lambFrames = (window.__lambFrames || 0) + 1;
-      profiler.endFrame({ update: t1 - t0, render: t2 - t1, present: t3 - t2, total: t3 - t0, steps: steps, now: now });
+      profiler.endFrame({ update: t1 - t0, render: t2 - t1, present: t3 - t2, total: t3 - t0, steps: steps, now: now, rawMs: rawMs });
+      // 动态分辨率：把本帧工时与真实帧间隔喂给 DRS（只在游戏场景生效）
+      try { drs.feed(t3 - t0, rawMs); } catch (e) { }
     }
   };
   define('loop', loop);
@@ -2273,7 +2383,11 @@ const LVEngine = (function () {
       if (!el) return;
       const glTxt = renderer.backend === 'webgl' ? ('WebGL 后处理合成' + (renderer.glInfo ? ' · ' + renderer.glInfo.slice(0, 42) : ''))
         : 'Canvas2D 合成 + 内嵌胶片后期层' + (renderer.preferred === 'auto' && renderer.isSoftwareGL(renderer._glProbe) ? '（检测到软件渲染，自动选用 2D 后端）' : '');
-      el.textContent = NAME + ' v' + VERSION + ' · 渲染后端：' + glTxt + ' · 固定时间步 ' + Math.round(1 / time.fixed) + 'Hz · 逻辑子步 ≤ ' + time.maxSteps + (scenes.scale() !== 1 ? (' · 本场景内部分辨率 ×' + scenes.scale()) : '') + ' · 场景：' + scenes.label();
+      const bs = scenes.baseScale(), es = scenes.scale();
+      let scaleTxt = '';
+      if (es !== 1) scaleTxt = ' · 内部分辨率 ×' + es + (es !== bs ? '（场景 ×' + bs + ' · 动态 ×' + drs.scale + '）' : '');
+      else if (drs.enabled) scaleTxt = ' · 动态分辨率：开';
+      el.textContent = NAME + ' v' + VERSION + ' · 渲染后端：' + glTxt + ' · 固定时间步 ' + Math.round(1 / time.fixed) + 'Hz · 逻辑子步 ≤ ' + time.maxSteps + scaleTxt + ' · 场景：' + scenes.label();
     } catch (e) { }
   }
 
@@ -2288,7 +2402,9 @@ const LVEngine = (function () {
     const checks = [];
     const add = function (name, ok, detail) { checks.push({ name: name, ok: !!ok, detail: detail == null ? '' : String(detail) }); };
     add('固定时间步', time.fixed > 0 && time.fixed <= 0.05, (1 / time.fixed).toFixed(1) + 'Hz × ≤' + time.maxSteps + ' 子步');
-    add('场景渲染缩放', scenes.scale() > 0.3 && scenes.scale() <= 1, '当前 ' + scenes.current + ' × ' + scenes.scale());
+    add('场景渲染缩放', scenes.scale() > 0.3 && scenes.scale() <= 1, '当前 ' + scenes.current + ' × ' + scenes.scale() + (scenes.baseScale() !== scenes.scale() ? '（动态）' : ''));
+    add('动态分辨率', !drs.enabled || (drs.scale >= drs.min - 1e-6 && drs.scale <= 1), drs.enabled ? ('开 · ×' + drs.scale + ' · 预算 ' + drs.budget().toFixed(1) + 'ms · 降' + drs._downs + '/升' + drs._ups) : '关');
+    const pk = pacingStats();
     add('主循环运行中', !!loop.running && time.frame > 0, 'frame ' + time.frame + (loop.running ? ' · running' : ' · stopped'));
     add('渲染后端已就绪', renderer.backend === 'webgl' || renderer.backend === 'canvas2d', renderer.backend + ' / ' + renderer.label());
     add('场景已注册', !!scenes.defs[scenes.current], scenes.current + ' · ' + scenes.label());
@@ -2296,6 +2412,7 @@ const LVEngine = (function () {
     if (renderer.backend === 'canvas2d') add('2D 后期层已烘焙', !!renderer._ovFullA && !!renderer._ovScan, renderer._ovFullA ? (renderer._ovFullA.width + '×' + renderer._ovFullA.height + ' · 烘焙 ' + renderer._overlayBakes + ' 次') : '未烘焙');
     if (renderer.backend === 'webgl') add('WebGL 资源就绪', !!(renderer.gl && renderer._prog && renderer._tex), '纹理 ' + (renderer._texW || 0) + '×' + (renderer._texH || 0) + ' · 上传 ' + renderer._texUploads + ' 次');
     add('剖析器采样', profiler.samples > 0, 'samples ' + profiler.samples + ' · 均值 ' + profiler.avg.total.toFixed(2) + 'ms');
+    add('帧时间遥测', profiler.samples === 0 || (pk.window > 0 && pk.avgMs > 0 && pk.low1Fps > 0), pk.window ? (pk.window + ' 帧窗口 · 均值 ' + pk.avgMs + 'ms · p99 ' + pk.p99Ms + 'ms · 1% low ' + pk.low1Fps + ' fps · 卡顿 ' + pk.hitches) : '待采样');
     add('事件总线', listeners.size > 0 || true, listeners.size + ' 组监听');
     return { ok: checks.every(function (c) { return c.ok; }), engine: NAME, version: VERSION, checks: checks };
   }
@@ -2323,8 +2440,8 @@ const LVEngine = (function () {
     NAME: NAME, version: VERSION,
     define: define, get: get, on: on, off: off, emit: emit,
     Pool: Pool,
-    time: time, loop: loop, scenes: scenes, renderer: renderer, profiler: profiler,
-    info: info, selftest: selftest, refreshInfoDom: refreshInfoDom,
+    time: time, loop: loop, scenes: scenes, drs: drs, renderer: renderer, profiler: profiler,
+    info: info, selftest: selftest, refreshInfoDom: refreshInfoDom, pacing: pacingStats,
     modules: function () { return Object.keys(modules); }
   };
   window.LVEngine = LVEngine;
@@ -11414,7 +11531,7 @@ const KEY_ACT_DEFS = [
 const QUALITY_PRESETS = { low: { scale: 0.62, fx: 0, name: '流畅' }, mid: { scale: 1, fx: 1, name: '标准' }, high: { scale: 1.3, fx: 2, name: '高清' } };
 const FPS_OPTIONS = [30, 45, 60, 120, 0];
 function defaultKeybinds() { const o = {}; for (const d of KEY_ACT_DEFS) o[d.id] = d.codes.slice(); return o; }
-function defaultSettings() { return { quality: 'mid', fps: 0, keys: defaultKeybinds(), engineBackend: 'auto', engineOverlay: false }; }
+function defaultSettings() { return { quality: 'mid', fps: 0, keys: defaultKeybinds(), engineBackend: 'auto', engineOverlay: false, engineDrs: true }; }
 function keyCodeLabel(c) {
   if (!c) return '—';
   const m = { Space: '空格', ShiftLeft: '左Shift', ShiftRight: '右Shift', ControlLeft: '左Ctrl', ControlRight: '右Ctrl', AltLeft: '左Alt', AltRight: '右Alt', Tab: 'Tab', CapsLock: 'Caps', Backspace: '退格', Enter: '回车', NumpadEnter: '小回车', Escape: 'ESC', Comma: ',', Period: '.', Slash: '/', Semicolon: ';', Quote: "'", BracketLeft: '[', BracketRight: ']', Minus: '-', Equal: '=', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→' };
@@ -11445,6 +11562,7 @@ function loadSave() {
         const fp = Number(d.settings.fps); if (FPS_OPTIONS.indexOf(fp) >= 0) s.settings.fps = fp;
         if (d.settings.engineBackend === 'auto' || d.settings.engineBackend === 'gl' || d.settings.engineBackend === '2d') s.settings.engineBackend = d.settings.engineBackend;
         s.settings.engineOverlay = !!d.settings.engineOverlay;
+        s.settings.engineDrs = d.settings.engineDrs !== false;
         if (d.settings.keys && typeof d.settings.keys === 'object') for (const def of KEY_ACT_DEFS) {
           const v = d.settings.keys[def.id];
           if (Array.isArray(v)) { const cc = v.filter(c => typeof c === 'string' && c.length > 0 && c.length <= 24).slice(0, 2); if (cc.length) s.settings.keys[def.id] = cc; }
@@ -11480,8 +11598,8 @@ function setKeybind(act, code) {
   SETTINGS.keys[act] = [code]; writeSave();
 }
 function resetKeybinds() { SETTINGS.keys = defaultKeybinds(); writeSave(); }
-function setQuality(q) { if (!QUALITY_PRESETS[q]) return; SETTINGS.quality = q; view.quality = 1; writeSave(); resizeView(); }
-function setFpsCap(v) { v = Number(v) || 0; if (FPS_OPTIONS.indexOf(v) < 0) return; SETTINGS.fps = v; writeSave(); }
+function setQuality(q) { if (!QUALITY_PRESETS[q]) return; SETTINGS.quality = q; view.quality = 1; writeSave(); if (typeof LVEngine !== 'undefined' && LVEngine && LVEngine.drs) LVEngine.drs.reset(); resizeView(); }
+function setFpsCap(v) { v = Number(v) || 0; if (FPS_OPTIONS.indexOf(v) < 0) return; SETTINGS.fps = v; writeSave(); if (typeof LVEngine !== 'undefined' && LVEngine && LVEngine.drs) LVEngine.drs.reset(); }
 /* 引擎设置：渲染后端（自动 / 强制 WebGL / 强制 Canvas2D）与性能浮层，持久化到本地存档 */
 function setEngineBackend(mode) {
   if (mode !== 'auto' && mode !== 'gl' && mode !== '2d') return;
@@ -11492,11 +11610,16 @@ function setEngineOverlay(v) {
   SETTINGS.engineOverlay = !!v; writeSave();
   if (typeof LVEngine !== 'undefined' && LVEngine && LVEngine.profiler) LVEngine.profiler.overlay(!!v);
 }
+function setEngineDrs(v) {
+  SETTINGS.engineDrs = !!v; writeSave();
+  if (typeof LVEngine !== 'undefined' && LVEngine && LVEngine.drs) LVEngine.drs.setEnabled(!!v);
+}
 function applyEngineSettings() {
   if (typeof LVEngine === 'undefined' || !LVEngine) return;
   try {
     if (LVEngine.renderer) LVEngine.renderer.setBackend(SETTINGS.engineBackend || 'auto');
     if (LVEngine.profiler) LVEngine.profiler.overlay(!!SETTINGS.engineOverlay);
+    if (LVEngine.drs) LVEngine.drs.setEnabled(SETTINGS.engineDrs !== false);
   } catch (e) {}
 }
 function pcap(n) { const fl = view.fxLevel == null ? 1 : view.fxLevel; return Math.max(20, Math.round(n * (fl === 0 ? 0.42 : fl === 2 ? 1.2 : 0.85))); }
@@ -22266,6 +22389,7 @@ function renderSettingsUI() {
   const fWrap = E('setFps'); if (fWrap) fWrap.querySelectorAll('button').forEach(b => b.classList.toggle('active', Number(b.dataset.fps) === SETTINGS.fps));
   const ebWrap = E('setEngineBackend'); if (ebWrap) ebWrap.querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.eb === (SETTINGS.engineBackend || 'auto')));
   const eoWrap = E('setEngineOverlay'); if (eoWrap) eoWrap.querySelectorAll('button').forEach(b => b.classList.toggle('active', (b.dataset.ov === '1') === !!SETTINGS.engineOverlay));
+  const edWrap = E('setEngineDrs'); if (edWrap) edWrap.querySelectorAll('button').forEach(b => b.classList.toggle('active', (b.dataset.drs === '1') === (SETTINGS.engineDrs !== false)));
   if (typeof LVEngine !== 'undefined' && LVEngine && LVEngine.refreshInfoDom) LVEngine.refreshInfoDom();
   const qd = E('setQualityDesc');
   if (qd) qd.textContent = SETTINGS.quality === 'low' ? '流畅：0.62 倍渲染分辨率，关闭动态光晕、血迹贴花，粒子与火焰层数减半，适合低配手机。' : (SETTINGS.quality === 'high' ? '高清：1.3 倍渲染分辨率（最高 2.6×），三层火焰与全部动态光晕、完整血迹贴花。' : '标准：自动适配——保持原始清晰度，连续掉帧时自动降低渲染精度以保住帧率。');
@@ -23070,6 +23194,7 @@ function bindEvents() {
   const fsW = E('setFps'); if (fsW) fsW.querySelectorAll('button').forEach(b => b.addEventListener('click', ev => { ev.stopPropagation(); unlockAudio(); Sound.play('ui'); setFpsCap(b.dataset.fps); renderSettingsUI(); }));
   const ebW = E('setEngineBackend'); if (ebW) ebW.querySelectorAll('button').forEach(b => b.addEventListener('click', ev => { ev.stopPropagation(); unlockAudio(); Sound.play('ui'); setEngineBackend(b.dataset.eb); renderSettingsUI(); }));
   const eoW = E('setEngineOverlay'); if (eoW) eoW.querySelectorAll('button').forEach(b => b.addEventListener('click', ev => { ev.stopPropagation(); unlockAudio(); Sound.play('ui'); setEngineOverlay(b.dataset.ov === '1'); renderSettingsUI(); }));
+  const edW = E('setEngineDrs'); if (edW) edW.querySelectorAll('button').forEach(b => b.addEventListener('click', ev => { ev.stopPropagation(); unlockAudio(); Sound.play('ui'); setEngineDrs(b.dataset.drs === '1'); renderSettingsUI(); }));
   const bKR = E('btnKeysReset'); if (bKR) bKR.addEventListener('click', ev => { ev.stopPropagation(); unlockAudio(); keyCapture = null; resetKeybinds(); Sound.play('ui'); renderSettingsUI(); refreshKeyHints(); });
   E('btnPauseSound').addEventListener('click', toggleMute);
   E('btnPauseMenu').addEventListener('click', gotoMenu);
@@ -23296,6 +23421,7 @@ function bindEvents() {
 // 自适应画质：连续掉帧时逐级降低渲染分辨率，保帧率优先
 const perfMon = { acc: 0, n: 0, cool: -9999 };
 function adaptQuality(rawDt, now) {
+  if (SETTINGS.engineDrs !== false) return; // 引擎动态分辨率（LVEngine.drs）接管时由引擎按帧时间自动升降
   if (SETTINGS.quality !== 'mid') return; // 只有「标准」档才自动调节分辨率；流畅/高清固定档位
   if (appState !== 'playing' || !G || document.hidden || rawDt <= 0 || rawDt > 0.2) { perfMon.acc = 0; perfMon.n = 0; return; }
   perfMon.acc += rawDt; perfMon.n++;
@@ -23523,6 +23649,9 @@ window.LV_DEBUG = {
   setBackend(b) { return LVEngine.renderer.setBackend(b); },
   setEngineBackend(m) { setEngineBackend(m); renderSettingsUI(); },
   setEngineOverlay(v) { setEngineOverlay(!!v); renderSettingsUI(); },
+  setEngineDrs(v) { setEngineDrs(!!v); renderSettingsUI(); },
+  drs: () => LVEngine.drs.stats(),
+  pacing: () => LVEngine.pacing(),
   engineScenes: () => ({ current: LVEngine.scenes.current, label: LVEngine.scenes.label(), all: Object.keys(LVEngine.scenes.defs) }),
   startBoss() { if (G) { this.gotoZone(4); } },
   // 传送到 BOSS 前的祭坛前厅补给点（不跨红线，不触发 BOSS 战）
