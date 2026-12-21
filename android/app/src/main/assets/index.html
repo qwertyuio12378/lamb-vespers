@@ -209,9 +209,13 @@ body.playing:not(.touch-mode) #game{cursor:none}
 .kicker::before{content:"";display:inline-block;width:34px;height:2px;background:var(--blood-hi);box-shadow:0 0 12px var(--blood-hi)}
 .title-wrap{position:relative;display:inline-block}
 .hero-title{position:relative;margin:0;font:900 clamp(66px,calc(var(--sw) * 0.117),178px)/.88 var(--font-title);letter-spacing:.015em;color:var(--paper);text-shadow:6px 5px 0 var(--blood-d),-3px -3px 0 rgba(70,160,160,.52),0 16px 40px rgba(0,0,0,.75);white-space:nowrap}
-.hero-title::before,.hero-title::after{content:attr(data-text);position:absolute;left:0;top:0;width:100%;pointer-events:none;opacity:.55;mix-blend-mode:screen}
-.hero-title::before{color:#ff2a2a;transform:translate(5px,-2px);clip-path:inset(12% 0 72% 0);animation:glitchA 4.2s steps(1) infinite}
-.hero-title::after{color:#5be0dc;transform:translate(-5px,2px);clip-path:inset(68% 0 8% 0);animation:glitchB 5.1s steps(1) infinite}
+/* 标题故障重影：空闲时 display:none（带 mix-blend-mode + 大号字克隆的伪元素常驻时每帧都要重新合成，1080p 下白吃 ~3ms/帧）；
+   改为由 script 每 ~3.6s 触发一次 0.5s 的短片（.glitching 时才显示并跑 keyframes），静止时零开销 */
+.hero-title::before,.hero-title::after{content:attr(data-text);position:absolute;left:0;top:0;width:100%;pointer-events:none;opacity:.55;text-shadow:none;display:none}
+.hero-title::before{color:#ff2a2a;transform:translate(5px,-2px);clip-path:inset(12% 0 72% 0)}
+.hero-title::after{color:#5be0dc;transform:translate(-5px,2px);clip-path:inset(68% 0 8% 0)}
+.hero-title.glitching::before{display:block;animation:glitchA .5s steps(1) 1 both}
+.hero-title.glitching::after{display:block;animation:glitchB .5s steps(1) 1 both}
 @keyframes glitchA{0%,88%,100%{transform:translate(4px,-1px);opacity:.3}89%{transform:translate(11px,2px);opacity:.85;clip-path:inset(4% 0 78% 0)}91%{transform:translate(-7px,-2px);opacity:.7;clip-path:inset(36% 0 46% 0)}93%{transform:translate(5px,1px);opacity:.45;clip-path:inset(12% 0 72% 0)}}
 @keyframes glitchB{0%,84%,100%{transform:translate(-4px,1px);opacity:.3}85%{transform:translate(-10px,-2px);opacity:.8;clip-path:inset(64% 0 12% 0)}88%{transform:translate(6px,2px);opacity:.65;clip-path:inset(78% 0 4% 0)}90%{transform:translate(-4px,1px);opacity:.45}}
 .act-stamp{position:absolute;right:-18px;top:6%;font:900 13px/1.3 var(--font-title);letter-spacing:.22em;color:var(--blood-hi);border:2px solid var(--blood-hi);padding:8px 6px 7px;writing-mode:vertical-rl;transform:rotate(7deg);background:rgba(10,5,5,.55);box-shadow:0 0 18px rgba(200,20,30,.3);opacity:.92}
@@ -230,8 +234,9 @@ body.playing:not(.touch-mode) #game{cursor:none}
 .menu-foot{margin-top:clamp(14px,calc(var(--sh) * 0.026),26px);display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;font:600 11px/1.5 var(--font-mono);letter-spacing:.08em;color:rgba(235,226,203,.55)}
 .menu-foot b{color:var(--paper-dim);font-weight:700}
 .menu-side{position:relative;display:flex;flex-direction:column;align-items:center;gap:16px}
-.emblem-wrap{position:relative;width:clamp(190px,calc(var(--sw) * 0.23),320px);aspect-ratio:1;display:grid;place-items:center;filter:drop-shadow(0 0 28px rgba(190,25,25,.4))}
-.emblem-wrap::before{content:"";position:absolute;inset:-16%;border-radius:50%;background:radial-gradient(circle,rgba(160,20,20,.34),transparent 66%);animation:emberBreath 4.6s ease-in-out infinite alternate}
+/* 注意：这里原本用 filter:drop-shadow 做红色光晕——每帧都要对旋转/呼吸的整块徽记做一次 28px 高斯模糊，软件渲染下白吃 4~5ms/帧；改用预先柔化的径向渐变光晕，观感一致且零逐帧开销 */
+.emblem-wrap{position:relative;width:clamp(190px,calc(var(--sw) * 0.23),320px);aspect-ratio:1;display:grid;place-items:center}
+.emblem-wrap::before{content:"";position:absolute;inset:-24%;border-radius:50%;background:radial-gradient(circle,rgba(205,32,30,.46) 0%,rgba(160,20,20,.30) 38%,rgba(120,16,16,.10) 58%,transparent 72%);animation:emberBreath 4.6s ease-in-out infinite alternate;will-change:transform,opacity}
 .emblem-wrap::after{content:"";position:absolute;inset:2%;border-radius:50%;border:1px dashed rgba(235,226,203,.22);animation:spin 48s linear infinite}
 .emblem-wrap svg{position:relative;z-index:1;width:86%;height:86%;overflow:visible}
 @keyframes spin{to{transform:rotate(360deg)}}
@@ -1789,24 +1794,34 @@ const LVEngine = (function () {
     },
     label() { const d = this.defs[this.current]; return (d && d.label) || this.current; },
     is(name) { return this.current === name; },
-    /** 场景自带的基础渲染缩放（不含动态分辨率） */
-    baseScale() { const d = this.defs[this.current]; const s = d && d.renderScale; return (typeof s === 'number' && s > 0.3 && s <= 1) ? s : 1; },
+    /** 场景自带的基础渲染缩放（不含动态分辨率）；定义 pixelBudget 的场景按画布像素预算自适应（大屏自动多降一点，小屏少降） */
+    baseScale() {
+      const d = this.defs[this.current];
+      const maxS = (d && typeof d.renderScale === 'number' && d.renderScale > 0.3 && d.renderScale <= 1) ? d.renderScale : 1;
+      if (d && d.pixelBudget > 0 && typeof view !== 'undefined' && view && view.w > 0 && view.h > 0) {
+        const fit = Math.sqrt(d.pixelBudget / (view.w * view.h));
+        return Math.max(0.4, Math.min(maxS, Math.round(fit * 100) / 100));
+      }
+      return maxS;
+    },
     /** 场景有效渲染缩放 = 场景基础缩放 × 动态分辨率系数（<1 = 降内部分辨率，画面由 CSS 拉伸；DOM 文字不受影响） */
     scale() { const b = this.baseScale(); return Math.max(0.3, Math.min(1, b * (drs.enabled ? drs.scale : 1))); }
   };
 
   /* ------------------------------------------------------------------ DRS 动态分辨率缩放
      只看「游戏场景」（场景表 gameplay:true 且 appState==='playing'）。每 30 帧结算一个窗口：
-       · 慢：JS 工时均值 > 预算×0.92，或帧间隔均值 > 预算×1.25（丢帧了）→ 内部分辨率 -0.08
+       · 慢：JS 工时均值 > 预算×0.92，或帧间隔均值 > 预算×1.25，或窗口内掉帧（间隔 > 预算×1.25）≥ 2 帧 → 内部分辨率 -0.08
        · 快：工时 < 预算×0.45 且帧间隔 < 预算×1.05，且连续 2 个窗口都富余 → 内部分辨率 +0.04
-     降得快、升得慢：下调立即生效（冷却 900ms），上调需连续 2 个快窗口 + 3000ms 冷却。
+     降得快、升得慢：下调立即生效（冷却 900ms）；上调需连续 N 个快窗口 + 3000ms 冷却，
+     且同一场景内短时间内反复「升了又掉」会指数退避 N=2→4→8…（最长 480 窗口≈4 分钟），避免在临界负载下来回抖动。
      预算 = 1000 / min(fpsCap, 60)（30/45 帧上限按对应预算，60 以上统一按 60Hz 预算防误判）。
      滞回区间（间隔 1.05× ~ 1.25×）避免在临界帧率来回抖动；切场景 / 改画质 / 改帧率时重置为 1×。 */
   const drs = {
     enabled: true, scale: 1, min: 0.55, max: 1, downStep: 0.08, upStep: 0.04,
-    window: 30, slowWork: 0.92, slowInterval: 1.25, fastWork: 0.45, fastInterval: 1.05, upStreak: 2,
-    cooldownDown: 900, cooldownUp: 3000,
-    _n: 0, _work: 0, _int: 0, _coolUntil: 0, _fastStreak: 0, _downs: 0, _ups: 0, _lastReason: '',
+    window: 30, slowWork: 0.92, slowInterval: 1.25, fastWork: 0.45, fastInterval: 1.05, upStreak: 2, warmup: 12,
+    missRatio: 1.25, missMin: 3,
+    cooldownDown: 900, cooldownUp: 3500, upBackoffMs: 15000, upStreakMax: 480,
+    _n: 0, _work: 0, _int: 0, _miss: 0, _coolUntil: 0, _fastStreak: 0, _needStreak: 2, _lastDropAt: 0, _warmupLeft: 12, _downs: 0, _ups: 0, _lastReason: '',
     budget() {
       const cap = (typeof SETTINGS !== 'undefined' && SETTINGS && (SETTINGS.fps | 0)) || 0;
       return 1000 / (cap > 0 && cap < 60 ? cap : 60);
@@ -1819,7 +1834,7 @@ const LVEngine = (function () {
     /** 复位为 1×；若之前处于降分辨率状态，立即重建画布让 view.dpr 同步回来（返回是否已触发） */
     reset() {
       const was = this.enabled ? this.scale : 1;
-      this.scale = 1; this._n = 0; this._work = 0; this._int = 0; this._coolUntil = 0; this._fastStreak = 0;
+      this.scale = 1; this._n = 0; this._work = 0; this._int = 0; this._miss = 0; this._coolUntil = 0; this._fastStreak = 0; this._needStreak = this.upStreak; this._lastDropAt = 0; this._warmupLeft = this.warmup;
       if (was !== 1 && typeof resizeView === 'function' && typeof view !== 'undefined') { try { resizeView(); } catch (e) { } return true; }
       return false;
     },
@@ -1833,24 +1848,29 @@ const LVEngine = (function () {
     },
     /** 喂一帧样本：workMs = JS 工时（update+render+present），intervalMs = 距上一帧的真实间隔 */
     feed(workMs, intervalMs) {
-      if (!this.active()) { this._n = 0; this._work = 0; this._int = 0; return; }
-      if (!(workMs >= 0) || !(intervalMs > 0) || intervalMs > 150) { this._n = 0; this._work = 0; this._int = 0; return; }   // 切后台 / 大卡顿尖峰不参与结算
+      if (!this.active()) { this._n = 0; this._work = 0; this._int = 0; this._miss = 0; return; }
+      if (!(workMs >= 0) || !(intervalMs > 0) || intervalMs > 150) { this._n = 0; this._work = 0; this._int = 0; this._miss = 0; return; }   // 切后台 / 大卡顿尖峰不参与结算
+      if (this._warmupLeft > 0) { this._warmupLeft--; return; }          // 进场 / 复位后的头 12 帧（地图烘焙、后期层重烤）不参与结算
       this._work += workMs; this._int += intervalMs; this._n++;
+      if (intervalMs > this.budget() * this.missRatio) this._miss++;      // 这一帧错过了垂直同步（掉帧）
       if (this._n < this.window) return;
-      const work = this._work / this._n, interval = this._int / this._n;
-      this._work = 0; this._int = 0; this._n = 0;
+      const work = this._work / this._n, interval = this._int / this._n, miss = this._miss;
+      this._work = 0; this._int = 0; this._n = 0; this._miss = 0;
       const now = performance.now(), budget = this.budget();
-      const slow = work > budget * this.slowWork || interval > budget * this.slowInterval;
+      const slow = work > budget * this.slowWork || interval > budget * this.slowInterval || miss >= this.missMin;
       const fast = work < budget * this.fastWork && interval < budget * this.fastInterval;
       this._fastStreak = fast ? (this._fastStreak + 1) : 0;
       if (slow && this.scale > this.min + 1e-6 && now >= this._coolUntil) {
+        // 短时间内再次下调 → 上调门槛指数退避，避免「升一点又掉」的抖动
+        this._needStreak = (now - this._lastDropAt < this.upBackoffMs) ? Math.min(this.upStreakMax, this._needStreak * 2) : this.upStreak;
+        this._lastDropAt = now;
         this.scale = Math.max(this.min, Math.round((this.scale - this.downStep) * 100) / 100);
         this._coolUntil = now + this.cooldownDown; this._downs++; this._fastStreak = 0;
-        this._lastReason = 'slow ' + work.toFixed(1) + 'ms / 间隔 ' + interval.toFixed(1) + 'ms';
+        this._lastReason = 'slow ' + work.toFixed(1) + 'ms / 间隔 ' + interval.toFixed(1) + 'ms / 掉帧 ' + miss;
         this._commit();
-      } else if (fast && this._fastStreak >= this.upStreak && this.scale < this.max - 1e-6 && now >= this._coolUntil) {
+      } else if (fast && this._fastStreak >= this._needStreak && this.scale < this.max - 1e-6 && now >= this._coolUntil) {
         this.scale = Math.min(this.max, Math.round((this.scale + this.upStep) * 100) / 100);
-        this._coolUntil = now + this.cooldownUp; this._ups++;
+        this._coolUntil = now + this.cooldownUp; this._ups++; this._fastStreak = 0;
         this._lastReason = 'fast ' + work.toFixed(1) + 'ms / 间隔 ' + interval.toFixed(1) + 'ms';
         this._commit();
       }
@@ -1868,7 +1888,7 @@ const LVEngine = (function () {
   };
   define('drs', drs);
   scenes.define('boot', { label: '启动' })
-    .define('attract', { label: '大厅 / 序幕', renderScale: 0.75 })
+    .define('attract', { label: '大厅 / 序幕', renderScale: 0.85, pixelBudget: 640000 })
     .define('chapter', { label: '章节战斗', gameplay: true })
     .define('base', { label: '破晓基地', gameplay: true })
     .define('road', { label: '海岸公路', gameplay: true })
@@ -18600,12 +18620,76 @@ function drawCrosshair() {
   if (wd.key === 'flame') { g.globalAlpha = 0.26; g.lineWidth = 1.6; const r = wd.range * view.zoom; g.beginPath(); g.moveTo(x, y); g.arc(x, y, r, p.angle - 0.3, p.angle + 0.3); g.closePath(); g.stroke(); }
   g.restore();
 }
+/* ---------- 大厅序幕：静态世界一次烘焙 + 每帧 1:1 直贴 ----------
+   原先每帧都要重画：整幅底图缩放切片 + 铁门 + 电锯 + 吊灯 + 火焰 + 全部叠加光晕。
+   现在把整个镜头漂移范围（±70 × ±58 世界像素）内的静态画面一次烤成离屏层，
+   每帧只做一次 1:1 整数像素拷贝（无缩放重采样），再叠少量动态余烬与祭坛红光呼吸。 */
+const ATTRACT_CAM_X = 2178, ATTRACT_CAM_Y = 300, ATTRACT_DRIFT_X = 70, ATTRACT_DRIFT_Y = 58;
+let attractBake = null;
+function buildAttractBake() {
+  const dpr = view.dpr, zoom = view.zoom * 1.08;
+  const W = Math.max(2, Math.round(view.w * dpr)), H = Math.max(2, Math.round(view.h * dpr));
+  const s = dpr * zoom;
+  const padX = Math.ceil(ATTRACT_DRIFT_X * s) + 2, padY = Math.ceil(ATTRACT_DRIFT_Y * s) + 2;
+  const cv = document.createElement('canvas'); cv.width = W + padX * 2; cv.height = H + padY * 2;
+  const g = cv.getContext('2d', { alpha: false });
+  const vw = view.w / zoom, vh = view.h / zoom;
+  const left = ATTRACT_CAM_X - ATTRACT_DRIFT_X - vw / 2, top = ATTRACT_CAM_Y - ATTRACT_DRIFT_Y - vh / 2;
+  g.fillStyle = '#040605'; g.fillRect(0, 0, cv.width, cv.height);
+  g.setTransform(s, 0, 0, s, padX - left * s, padY - top * s);
+  // 大厅序幕永远取「黑水牧场」的底图与陈设：活动地图可能已切到都会/基地合图（甚至 activeBgCanvas 为 null），
+  // 因此烘焙期间临时把相关全局换成 HOMESTEAD 数据，结束即还原，避免画错图或因 drawImage(null) 抛异常黑屏。
+  const H0 = (typeof LVD !== 'undefined' && LVD.HOMESTEAD) ? LVD.HOMESTEAD : null;
+  const sv = { gates: GATES_DEF, world: WORLD, saw: SAW, lv: H0 ? { GATES: LVD.GATES, WORLD: LVD.WORLD, SAW: LVD.SAW, LIGHTS: LVD.LIGHTS, FLAMES: LVD.FLAMES, HANGERS: LVD.HANGERS } : null };
+  if (H0) {
+    GATES_DEF = H0.GATES; WORLD = H0.WORLD; SAW = H0.SAW;
+    LVD.GATES = H0.GATES; LVD.WORLD = H0.WORLD; LVD.SAW = H0.SAW; LVD.LIGHTS = H0.LIGHTS; LVD.FLAMES = H0.FLAMES; LVD.HANGERS = H0.HANGERS;
+  }
+  try {
+    const vis = { x0: left - 60, y0: top - 60, x1: left + vw + 2 * ATTRACT_DRIFT_X + 60, y1: top + vh + 2 * ATTRACT_DRIFT_Y + 60 };
+    const sx = clamp(Math.floor(vis.x0), 0, WORLD.w), sy = clamp(Math.floor(vis.y0), 0, WORLD.h), ex = clamp(Math.ceil(vis.x1), 0, WORLD.w), ey = clamp(Math.ceil(vis.y1), 0, WORLD.h);
+    if (ex > sx && ey > sy) g.drawImage(bgCanvas, sx, sy, ex - sx, ey - sy, sx, sy, ex - sx, ey - sy);
+    for (const gt of GATES_DEF) { if (inVis(gt.x + gt.w / 2, gt.y + gt.h / 2, 160, vis)) drawGateShape(g, gt, true, 0, 0); }
+    drawSawBlade(g, 0, vis);
+    drawHangers(g, 0, vis);
+    drawFlames(g, 0, vis);
+    drawLights(g, 0, vis, 'attract');
+  } finally {
+    GATES_DEF = sv.gates; WORLD = sv.world; SAW = sv.saw;
+    if (sv.lv) Object.assign(LVD, sv.lv);
+  }
+  g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+  attractBake = { key: W + 'x' + H + '@' + dpr + '@' + zoom.toFixed(4) + '#homestead', cv, W, H, s, zoom };
+  return attractBake;
+}
 function renderAttract(dt) {
   attract.t += dt;
-  attractCam.x = 2178 + Math.sin(attract.t * 0.08) * 70;
-  attractCam.y = 300 + Math.cos(attract.t * 0.065) * 58;
-  drawWorld('attract', attractCam.x, attractCam.y, view.zoom * 1.08, attract.t, 0, 0);
-  const g = ctx; g.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
+  const dx = Math.sin(attract.t * 0.08) * ATTRACT_DRIFT_X, dy = Math.cos(attract.t * 0.065) * ATTRACT_DRIFT_Y;
+  attractCam.x = ATTRACT_CAM_X + dx; attractCam.y = ATTRACT_CAM_Y + dy;
+  const g = ctx, dpr = view.dpr, zoom = view.zoom * 1.08;
+  const W = Math.max(2, Math.round(view.w * dpr)), H = Math.max(2, Math.round(view.h * dpr));
+  const key = W + 'x' + H + '@' + dpr + '@' + zoom.toFixed(4) + '#homestead';
+  const bk = (attractBake && attractBake.key === key) ? attractBake : buildAttractBake();
+  g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+  const ox = Math.round((dx + ATTRACT_DRIFT_X) * bk.s), oy = Math.round((dy + ATTRACT_DRIFT_Y) * bk.s);
+  g.drawImage(bk.cv, ox, oy, W, H, 0, 0, W, H);
+  // —— 动态层（CSS 像素坐标系）：祭坛红光呼吸 + 飘升余烬 ——
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const t = attract.t, camX = attractCam.x, camY = attractCam.y, vw = view.w, vh = view.h, z = zoom;
+  const sxOf = (wx) => (wx - camX) * z + vw / 2, syOf = (wy) => (wy - camY) * z + vh / 2;
+  drawGlow(g, sxOf(2180), syOf(300), (300 + 30 * Math.sin(t * 1.3)) * z, 0.05 + 0.05 * Math.sin(t * 1.5), [255, 56, 40]);
+  g.save(); g.globalCompositeOperation = 'lighter';
+  for (let i = 0; i < 34; i++) {
+    const bx = 1720 + ((i * 197.3) % 860), by = 70 + ((i * 83.7) % 420);
+    const wy = by - ((t * (14 + (i % 5) * 6) + i * 41) % 440);
+    const wx = bx + Math.sin(t * (0.6 + (i % 3) * 0.25) + i * 1.7) * 18;
+    const sx = sxOf(wx), sy = syOf(wy);
+    if (sx < -40 || sx > vw + 40 || sy < -40 || sy > vh + 40) continue;
+    const a = 0.35 + 0.35 * Math.sin(t * (3 + (i % 4)) + i);
+    drawGlow(g, sx, sy, (12 + (i % 4) * 4) * z, Math.max(0, a) * 0.55, i % 3 === 0 ? [255, 190, 100] : [255, 100, 54]);
+    fillCircle(g, sx, sy, 1.3 + (i % 3) * 0.5, 'rgba(255,206,140,' + Math.max(0.1, a).toFixed(3) + ')');
+  }
+  g.restore();
 }
 
 /* ============================================================
@@ -23479,6 +23563,13 @@ function updateMenuClock() {
   const d = new Date();
   const c = E('menuClock'); if (c) c.textContent = pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
 }
+/* 大厅标题故障重影：只在触发瞬间短暂挂 .glitching（约 0.5s），其余时间伪元素完全不参与合成 */
+function attractTitleGlitch() {
+  if (!(appState === 'menu' || appState === 'intro')) return;
+  const t = document.querySelector('.hero-title'); if (!t) return;
+  t.classList.add('glitching');
+  setTimeout(() => t.classList.remove('glitching'), 520);
+}
 
 function initUI() {
   resizeView();
@@ -23491,6 +23582,7 @@ function initUI() {
   updateChapterSelect();
   updateMenuClock();
   setInterval(updateMenuClock, 1000);
+  setInterval(attractTitleGlitch, 3600);
   // 已抵达破晓基地：以后启动直接进基地，旧大厅/章节选择不再出现
   if (SAVE.baseUnlocked) {
     appState = 'menu'; G = null;
