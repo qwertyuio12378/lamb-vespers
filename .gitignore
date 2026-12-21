@@ -1,0 +1,9 @@
+# build outputs
+android/build/
+android/.gradle/
+android/.idea/
+android/local.properties
+android/app/build/
+*.iml
+.DS_Store
+Thumbs.db

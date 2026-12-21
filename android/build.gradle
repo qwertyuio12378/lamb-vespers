@@ -1,0 +1,5 @@
+// 根构建脚本：AGP 7.4.2（Gradle 7.5+，JDK 11/17 均可）
+// 不想装 Gradle 时，直接用 tools/build_apk.sh（aapt2 + javac + d8 + apksigner 直构）
+plugins {
+    id 'com.android.application' version '7.4.2' apply false
+}
