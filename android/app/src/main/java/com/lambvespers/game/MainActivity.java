@@ -2,6 +2,7 @@ package com.lambvespers.game;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.graphics.Color;
 import android.os.Build;
@@ -20,11 +21,23 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.security.MessageDigest;
+
 /**
- * 血羔晚祷 · LAMB VESPERS —— 原生 Android 外壳 v1.2.1（离线内置版，单 Activity，零第三方依赖）
+ * 血羔晚祷 · LAMB VESPERS —— 原生 Android 外壳 v1.2.2（离线优先 + 后台静默更新，单 Activity，零第三方依赖）
  *
- * · 纯本地启动：直接加载 assets/index.html —— 内置完整游戏（LVEngine v1.2.0 引擎、四幕 + 基地 + 外环、
- *   望潮大桥桥下通航、满帧优化全部打包在 APK 里），不联网、不探测、不等待、不弹任何超时提示，断网秒开
+ * · 离线优先秒开：启动直接加载 APK 内置的完整版（assets/index.html，内嵌 LVEngine v1.2.0 引擎），
+ *   不等待网络、不弹任何提示；有已下载并通过校验的线上更新时优先加载更新（同为 file:// 源，本地存档共用）
+ * · 后台静默更新：原生线程在后台拉取 GitHub Pages 最新页面，超时按国内网络给足（连接 12s / 读取 20s），
+ *   不阻塞启动、成功与否都不打扰玩家；下载内容做完整性校验（大小 / 含 LVEngine / 结尾闭合 / MD5 比对）
+ *   后写入 files/update/index.html，下次启动自动生效；新 APK 覆盖安装后若内置版更新则自动回到内置版
  * · 横屏锁定（sensorLandscape，正反横屏均可）、沉浸式全屏、刘海/挖孔屏铺满、屏幕常亮
  * · 系统返回键：先作为 ESC 交给游戏（关面板 / 暂停 / 返回上一级），在最外层菜单时切到后台而不是杀进程
  * · 切到后台自动暂停并把暂停菜单留住，同时挂起 WebView 定时器省电；回到前台恢复
@@ -34,10 +47,22 @@ public class MainActivity extends Activity {
 
     /** 内置完整版游戏（随仓库 index.html 同步构建进 assets） */
     private static final String GAME_URL = "file:///android_asset/index.html";
+    /** 线上最新页面（GitHub Pages；仅由原生后台线程做静默更新检查，WebView 本身不直接加载它） */
+    private static final String ONLINE_URL = "https://qwertyuio12378.github.io/lamb-vespers/index.html";
+    /** 国内网络到 GitHub Pages 链路波动大：连接 / 读取超时给足，且全程后台、不阻塞、不提示 */
+    private static final int CONNECT_TIMEOUT_MS = 12000;
+    private static final int READ_TIMEOUT_MS = 20000;
+    /** 两次后台检查的最小间隔（6 小时），避免每次启动都耗流量 */
+    private static final long CHECK_INTERVAL_MS = 6L * 60 * 60 * 1000;
+    private static final long MIN_HTML_BYTES = 200000;          // 完整页面约 1.6 MB，低于此视为截断
+    private static final int MAX_HTML_BYTES = 4 * 1024 * 1024;  // 防御性上限
+    private static final String PREFS = "lv_shell";
     private static final int BG_COLOR = 0xFF040605;
 
     private WebView webView;
     private FrameLayout root;
+    private SharedPreferences prefs;
+    private File updateFile;
 
     /** 页面加载完成后注入：暴露原生返回键要调用的入口，并给 <html> 打上 native-app 标记 */
     private static final String JS_INJECT =
@@ -74,6 +99,9 @@ public class MainActivity extends Activity {
         }
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
 
+        prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        updateFile = new File(new File(getFilesDir(), "update"), "index.html");
+
         root = new FrameLayout(this);
         root.setBackgroundColor(BG_COLOR);
         root.setLayoutParams(new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -97,11 +125,11 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setDatabaseEnabled(true);
-        s.setAllowFileAccess(true);            // 内置页面从 file:///android_asset 加载
+        s.setAllowFileAccess(true);            // 内置页面 / 已下载更新都走 file://
         s.setAllowContentAccess(false);
         s.setAllowFileAccessFromFileURLs(false);
         s.setAllowUniversalAccessFromFileURLs(false);
-        s.setBlockNetworkLoads(true);          // 纯离线：不发起任何网络请求
+        s.setBlockNetworkLoads(true);          // 页面本身不加载网络资源（更新检查由原生后台线程负责）
         s.setLoadsImagesAutomatically(true);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setSupportZoom(false);
@@ -115,7 +143,7 @@ public class MainActivity extends Activity {
 
         webView.setWebViewClient(new WebViewClient() {
             private boolean allowedUrl(String url) {
-                return url != null && (url.startsWith("file:///android_asset/") || url.startsWith("about:"));
+                return url != null && (url.startsWith("file://") || url.startsWith("about:"));
             }
 
             @Override
@@ -141,8 +169,138 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(root);
 
-        // 离线内置：直接加载 APK 内的完整版，不探测网络、不等待、不弹提示
-        webView.loadUrl(GAME_URL);
+        // 离线优先：立即加载（内置完整版 或 已校验的线上更新），永不等待网络、不弹提示
+        webView.loadUrl(pickStartUrl());
+        // 后台静默检查线上更新（超时给足连接 12s / 读取 20s），不阻塞、不打扰
+        checkUpdateInBackground();
+    }
+
+    // ---------------------------------------------------------------- 离线优先 + 后台静默更新
+
+    /** 启动页：有通过校验的已下载更新（且下载时对应的内置版与当前一致）则用它，否则用内置版 */
+    private String pickStartUrl() {
+        try {
+            if (updateFile != null && updateFile.isFile() && updateFile.length() >= MIN_HTML_BYTES) {
+                String bundleHash = assetHash();
+                if (bundleHash != null && bundleHash.equals(prefs.getString("update_bundle_hash", ""))) {
+                    return "file://" + updateFile.getAbsolutePath();
+                }
+            }
+        } catch (Throwable ignored) { }
+        return GAME_URL;
+    }
+
+    /** 内置 index.html 的 MD5 */
+    private String assetHash() {
+        InputStream in = null;
+        try {
+            in = getAssets().open("index.html");
+            return md5Hex(in);
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            if (in != null) try { in.close(); } catch (Exception ignored) { }
+        }
+    }
+
+    /** 后台线程静默检查更新：每 6 小时最多一次；成功则写好更新文件下次启动生效，失败什么都不做 */
+    private void checkUpdateInBackground() {
+        final long now = System.currentTimeMillis();
+        if (now - prefs.getLong("last_check", 0L) < CHECK_INTERVAL_MS) return;
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try { doUpdateCheck(); } catch (Throwable ignored) { }
+                prefs.edit().putLong("last_check", now).apply();
+            }
+        });
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void doUpdateCheck() throws Exception {
+        byte[] online = fetchOnlineHtml();
+        if (online == null || online.length < MIN_HTML_BYTES) return;
+        String text = new String(online, "UTF-8");
+        // 基本完整性校验：防被劫持 / 截断的错误页面写入生效
+        if (text.indexOf("LVEngine") < 0 || text.indexOf("</html>") < 0) return;
+        String oh = md5Hex(online);
+        String bundleHash = assetHash();
+        if (bundleHash == null) return;
+        // 当前生效页的哈希：有可用更新文件用更新文件，否则用内置版
+        String activeHash = bundleHash;
+        if (updateFile.isFile() && updateFile.length() >= MIN_HTML_BYTES
+                && bundleHash.equals(prefs.getString("update_bundle_hash", ""))) {
+            InputStream in = null;
+            try { in = new FileInputStream(updateFile); activeHash = md5Hex(in); }
+            finally { if (in != null) try { in.close(); } catch (Exception ignored) { } }
+        }
+        if (oh.equals(activeHash)) return;                 // 已是最新
+        if (oh.equals(bundleHash)) {                       // 线上与内置一致：清掉旧更新文件，回到内置版
+            if (updateFile.exists()) updateFile.delete();
+            prefs.edit().remove("update_bundle_hash").apply();
+            return;
+        }
+        File dir = updateFile.getParentFile();
+        if (dir != null && !dir.exists()) dir.mkdirs();
+        File tmp = new File(dir, "index.tmp");
+        FileOutputStream fo = new FileOutputStream(tmp);
+        try { fo.write(online); fo.getFD().sync(); } finally { fo.close(); }
+        if (tmp.length() >= MIN_HTML_BYTES && tmp.renameTo(updateFile)) {
+            prefs.edit().putString("update_bundle_hash", bundleHash).apply();
+        } else {
+            tmp.delete();
+        }
+    }
+
+    /** 拉取线上页面（连接 12s / 读取 20s 超时）；任何异常返回 null，完全静默 */
+    private byte[] fetchOnlineHtml() {
+        HttpURLConnection c = null;
+        InputStream in = null;
+        try {
+            c = (HttpURLConnection) new URL(ONLINE_URL + "?t=" + System.currentTimeMillis()).openConnection();
+            c.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            c.setReadTimeout(READ_TIMEOUT_MS);
+            c.setInstanceFollowRedirects(true);
+            c.setRequestProperty("Cache-Control", "no-cache");
+            if (c.getResponseCode() != 200) return null;
+            in = c.getInputStream();
+            ByteArrayOutputStream bo = new ByteArrayOutputStream(1 << 20);
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                bo.write(buf, 0, n);
+                if (bo.size() > MAX_HTML_BYTES) return null;
+            }
+            return bo.toByteArray();
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            if (in != null) try { in.close(); } catch (Exception ignored) { }
+            if (c != null) try { c.disconnect(); } catch (Exception ignored) { }
+        }
+    }
+
+    private static String md5Hex(InputStream in) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("MD5");
+        byte[] buf = new byte[16384];
+        int n;
+        while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+        return hex(md.digest());
+    }
+
+    private static String md5Hex(byte[] data) throws Exception {
+        return hex(MessageDigest.getInstance("MD5").digest(data));
+    }
+
+    private static String hex(byte[] d) {
+        StringBuilder sb = new StringBuilder(d.length * 2);
+        for (int i = 0; i < d.length; i++) {
+            int v = d[i] & 255;
+            if (v < 16) sb.append('0');
+            sb.append(Integer.toHexString(v));
+        }
+        return sb.toString();
     }
 
     // ---------------------------------------------------------------- 沉浸式全屏

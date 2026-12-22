@@ -2,7 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.lambvespers.game">
 
-    <!-- 纯离线内置版：完整游戏（含 LVEngine 引擎）打包在 assets 内，不申请联网权限、不发起网络请求 -->
+    <!-- 离线优先 + 后台静默更新：完整游戏（含 LVEngine 引擎）打包在 assets 内，断网秒开；
+         INTERNET 仅用于原生后台线程静默拉取 GitHub Pages 最新页面（页面本身不加载任何网络资源） -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.VIBRATE" />
 
     <uses-feature android:name="android.hardware.touchscreen" android:required="true" />

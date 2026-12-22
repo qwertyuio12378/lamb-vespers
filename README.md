@@ -3,8 +3,8 @@
 复古邪典（cult）俯视角射击小游戏 —— 单文件 HTML5 游戏（自研引擎 **LVEngine** 驱动）+ 原生 Android 在线壳 APK。
 
 - 🎮 **在线试玩（GitHub Pages）**：<https://qwertyuio12378.github.io/lamb-vespers/>
-- 📱 **安卓 APK 下载**：[`apk/lamb-vespers-v1.2.1.apk`](apk/lamb-vespers-v1.2.1.apk)（约 0.6 MB，也可在 [Releases](../../releases) 页面下载）
-- 🔗 **APK 直链**：<https://qwertyuio12378.github.io/lamb-vespers/apk/lamb-vespers-v1.2.1.apk>
+- 📱 **安卓 APK 下载**：[`apk/lamb-vespers-v1.2.2.apk`](apk/lamb-vespers-v1.2.2.apk)（约 0.6 MB，也可在 [Releases](../../releases) 页面下载）
+- 🔗 **APK 直链**：<https://qwertyuio12378.github.io/lamb-vespers/apk/lamb-vespers-v1.2.2.apk>
 
 ![icon](android/design/icon-512.png)
 
@@ -106,6 +106,7 @@ ANDROID_HOME=/path/to/android-sdk bash android/tools/build_apk.sh
 
 ## 版本
 
+- **v1.2.2（APK v1.2.2 · versionCode 5）**：离线优先 + **后台静默更新**：启动仍秒开内置完整版（不等待、不弹任何提示，去掉了 v1.2.0 的 1.3s/1.7s 探测超时与 Toast）；原生后台线程按国内网络给足超时（连接 12s / 读取 20s）拉取 GitHub Pages 最新页面，每 6 小时最多一次，校验（大小 / 含 LVEngine / 结尾闭合 / MD5 与当前生效页比对）通过后写入 files/update/index.html，**下次启动自动生效**（同为 file:// 源，本地存档共用；若覆盖安装的新 APK 内置版更新则自动回到内置版）。
 - **v1.2.1（APK v1.2.1 · versionCode 4）**：Android 壳改为**纯离线内置版**——启动直接加载 assets 内嵌完整游戏（不再探测 GitHub Pages、不联网、不等待、不弹超时提示），清单去掉 INTERNET / ACCESS_NETWORK_STATE 权限，WebView 开启 `blockNetworkLoads`，打开即玩；内置页面与 v1.2.0 相同（LVEngine v1.2.0 + 满帧优化 + 桥下通航 + WebGL 着色器加固）。
 - **v1.2.0（APK v1.2.0 · versionCode 3）**：Android 壳升级为「在线优先 + 内置完整版兜底」：启动时后台快速探测 GitHub Pages（HEAD，1.3s 超时），可达则带时间戳参数加载线上最新页（绕过 WebView 的 HTML 缓存，更新网页即生效）；探测失败 / 9s 加载超时 / HTTP 错误 / 证书错误时立即切到 assets 内嵌离线完整版——离线版随本版重建，内置 LVEngine v1.2.0 引擎、满帧优化与望潮大桥桥下通航（旧 APK v1.0.0 无引擎、v1.1.0 内置离线版为引擎 v1.0.0，断网回退时看不到新引擎）。LVEngine 新增 **DRS 动态分辨率**（游戏场景内按帧时间自动升降内部分辨率 0.55×～1.0×，降快升慢带滞回与冷却）、**帧时间遥测**（p95 / p99 / 1% low / 卡顿计数）、设置面板「动态分辨率」开关并持久化；修复 `drs.reset()` 后画布尺寸不同步的缺陷。
   - **满帧修订**：大厅序幕改为「静态世界一次烘焙 + 每帧 1:1 像素直贴」（并固定取黑水牧场底图/陈设，修复读档进基地后回大厅烘焙取错底图的问题）；徽记光晕去掉 `filter:drop-shadow`、标题故障重影改为定时闪现；大厅场景加 `pixelBudget`；DRS 增加掉帧判据、进场 12 帧预热与上调指数退避（连降后需要更多连续快窗口才回升），修复负载抖动时过度降档。
