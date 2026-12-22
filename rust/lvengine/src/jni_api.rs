@@ -328,3 +328,352 @@ pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeQueryStats
     let s = with_engine(String::from("{}"), |e| e.query_stats_json());
     to_jstring(&mut env, s)
 }
+
+// ---------------------------------------------------------------------------------------------
+// 导航流场（v1.4.0，见 nav.rs）
+// ---------------------------------------------------------------------------------------------
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeNavBuild<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    cell: jdouble,
+    pad: jdouble,
+    w: jdouble,
+    h: jdouble,
+) -> jint {
+    with_engine(-1, |e| e.nav_build(cell, pad, w, h) as jint)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeNavFlow<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    tx: jdouble,
+    ty: jdouble,
+    max_d: jint,
+) -> jint {
+    with_engine(0, |e| e.nav_flow(tx, ty, max_d as i32) as jint)
+}
+
+/// 方向查询：返回打包 i32（高 16 位 = round(x·32767)，低 16 位 = round(y·32767)，二进制补码）
+fn pack_dir_jni(x: f64, y: f64) -> jint {
+    let q = |v: f64| -> i32 {
+        let v = if v.is_finite() { v } else { 0.0 };
+        (v * 32767.0).round().clamp(-32767.0, 32767.0) as i32
+    };
+    let rx = q(x);
+    let ry = q(y);
+    (((rx & 0xFFFF) << 16) | (ry & 0xFFFF)) as jint
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeNavDir<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    x: jdouble,
+    y: jdouble,
+) -> jint {
+    with_engine(0, |e| {
+        let (dx, dy) = e.nav_dir(x, y);
+        pack_dir_jni(dx, dy)
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeNavDirX<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jdouble {
+    with_engine(0.0, |e| e.nav.last_dir().0 as jdouble)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeNavDirY<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jdouble {
+    with_engine(0.0, |e| e.nav.last_dir().1 as jdouble)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeNavBlockedAt<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    cx: jint,
+    cy: jint,
+) -> jint {
+    with_engine(1, |e| e.nav.blocked_at(cx, cy) as jint)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeNavDistAt<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    cx: jint,
+    cy: jint,
+) -> jint {
+    with_engine(-1, |e| e.nav.dist_at(cx, cy) as jint)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeNavStats<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jstring {
+    let s = with_engine(String::from("{}"), |e| e.nav_stats_json());
+    to_jstring(&mut env, s)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeNavFocusX<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jdouble {
+    with_engine(crate::nav::FOCUS_NONE, |e| e.nav_focus_x() as jdouble)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeNavFocusY<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jdouble {
+    with_engine(crate::nav::FOCUS_NONE, |e| e.nav_focus_y() as jdouble)
+}
+
+// ---------------------------------------------------------------------------------------------
+// 摄像机（v1.4.0，见 camera.rs）
+// ---------------------------------------------------------------------------------------------
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeCamConfigure<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    vw: jdouble,
+    vh: jdouble,
+    w: jdouble,
+    h: jdouble,
+) -> jint {
+    with_engine(0, |e| e.cam_configure(vw, vh, w, h) as jint)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeCamSnap<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    x: jdouble,
+    y: jdouble,
+) {
+    with_engine((), |e| e.cam_snap(x, y));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeCamReset<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) {
+    with_engine((), |e| e.cam_reset());
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeCamShake<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    v: jdouble,
+) {
+    with_engine((), |e| e.cam_shake(v));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeCamPunch<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    v: jdouble,
+) {
+    with_engine((), |e| e.cam_punch(v));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeCamStep<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    dt: jdouble,
+    tx: jdouble,
+    ty: jdouble,
+) -> jstring {
+    let s = with_engine(String::from("{}"), |e| e.cam_step_json(dt, tx, ty));
+    to_jstring(&mut env, s)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeCamStats<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jstring {
+    let s = with_engine(String::from("{}"), |e| e.cam_stats_json());
+    to_jstring(&mut env, s)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeCamZoom<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jdouble {
+    with_engine(1.0, |e| e.cam_zoom() as jdouble)
+}
+
+// ---------------------------------------------------------------------------------------------
+// 输入映射（v1.4.0，见 input.rs）
+// ---------------------------------------------------------------------------------------------
+
+fn jstr_of(env: &mut JNIEnv, s: &jni::objects::JString) -> String {
+    match env.get_string(s) {
+        Ok(js) => js.into(),
+        Err(_) => String::new(),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeInputBind<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    action: jni::objects::JString<'local>,
+    code: jni::objects::JString<'local>,
+    append: jint,
+) -> jint {
+    let a = jstr_of(&mut env, &action);
+    let c = jstr_of(&mut env, &code);
+    with_engine(-1, |e| e.input_bind(&a, &c, append != 0) as jint)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeInputUnbind<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    action: jni::objects::JString<'local>,
+) -> jint {
+    let a = jstr_of(&mut env, &action);
+    with_engine(0, |e| e.input_unbind_action(&a) as jint)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeInputKeyDown<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    code: jni::objects::JString<'local>,
+) -> jint {
+    let c = jstr_of(&mut env, &code);
+    with_engine(-1, |e| e.input_key_down(&c) as jint)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeInputKeyUp<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    code: jni::objects::JString<'local>,
+) -> jint {
+    let c = jstr_of(&mut env, &code);
+    with_engine(0, |e| e.input_key_up(&c) as jint)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeInputClear<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) {
+    with_engine((), |e| e.input_clear());
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeInputEndFrame<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) {
+    with_engine((), |e| e.input_end_frame());
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeInputDown<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    action: jni::objects::JString<'local>,
+) -> jint {
+    let a = jstr_of(&mut env, &action);
+    with_engine(0, |e| if e.input_down(&a) { 1 } else { 0 })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeInputPressed<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    action: jni::objects::JString<'local>,
+) -> jint {
+    let a = jstr_of(&mut env, &action);
+    with_engine(0, |e| if e.input_pressed(&a) { 1 } else { 0 })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeInputReleased<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    action: jni::objects::JString<'local>,
+) -> jint {
+    let a = jstr_of(&mut env, &action);
+    with_engine(0, |e| if e.input_released(&a) { 1 } else { 0 })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeInputClearBindings<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) {
+    with_engine((), |e| e.input_clear_bindings());
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeInputStick<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    x: jdouble,
+    y: jdouble,
+    dz: jdouble,
+    curve: jdouble,
+) -> jint {
+    with_engine(0, |e| {
+        e.input_stick(x, y, dz, curve);
+        1
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeInputStickX<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jdouble {
+    with_engine(0.0, |e| e.input.stick.x as jdouble)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeInputStickY<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jdouble {
+    with_engine(0.0, |e| e.input.stick.y as jdouble)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeInputStickLen<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jdouble {
+    with_engine(0.0, |e| e.input.stick.len as jdouble)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeInputStats<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jstring {
+    let s = with_engine(String::from("{}"), |e| e.input_stats_json());
+    to_jstring(&mut env, s)
+}

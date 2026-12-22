@@ -8,6 +8,9 @@
 //!   · rng       确定性随机源（SplitMix64）
 //!   · hash      内容校验 CRC32（存档信封校验和）
 //!   · query     碰撞查询（静态碰撞体均匀网格 + 精确线段/射线测试）
+//!   · nav       导航网格 + 有界流场寻路（8 邻域禁切角 / BFS 距离场 / 方向查询）
+//!   · camera    2D 摄像机（指数平滑跟随 / 边界钳制 / 震屏 / 冲击缩放）
+//!   · input     输入动作映射（键位绑定 / 按键边沿 / 摇杆死区曲线）
 //!   · scenes    场景表（gameplay 生效条件）
 //!   · engine    组装 + 每帧 tick 状态机 + JSON 诊断输出
 //!
@@ -15,9 +18,12 @@
 //! 再经 @JavascriptInterface 注入 WebView 的 window.LVNative；
 //! 宿主 / wasm 构建则导出 wasm_api 的 C ABI（用于单测与桌面浏览器联调）。
 
+pub mod camera;
 pub mod drs;
 pub mod engine;
 pub mod hash;
+pub mod input;
+pub mod nav;
 pub mod pacing;
 pub mod profiler;
 pub mod query;
@@ -31,12 +37,12 @@ mod jni_api;
 #[cfg(target_arch = "wasm32")]
 mod wasm_api;
 
-pub const VERSION: &str = "1.3.8";
+pub const VERSION: &str = "1.4.0";
 pub const NAME: &str = "LVEngine";
 
 /// 版本号编码（major*10000 + minor*100 + patch），供宿主 / 联调查询。
 pub fn version_code() -> i32 {
-    1 * 10000 + 3 * 100 + 8
+    1 * 10000 + 4 * 100 + 0
 }
 
 #[cfg(test)]
@@ -45,7 +51,7 @@ mod tests {
 
     #[test]
     fn version_constants() {
-        assert_eq!(VERSION, "1.3.8");
-        assert_eq!(version_code(), 10308);
+        assert_eq!(VERSION, "1.4.0");
+        assert_eq!(version_code(), 10400);
     }
 }

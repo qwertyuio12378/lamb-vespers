@@ -3,7 +3,7 @@ package com.lambvespers.game;
 import android.webkit.JavascriptInterface;
 
 /**
- * LVEngine Rust 原生内核的 JS 桥（v1.3.8）
+ * LVEngine Rust 原生内核的 JS 桥（v1.4.0）
  *
  * 链路：WebView JS（window.LVNative） → 本类 @JavascriptInterface 方法 → JNI（liblvengine.so，Rust 实现）
  *
@@ -14,6 +14,12 @@ import android.webkit.JavascriptInterface;
  * · crc32：内容校验和（Rust hash.rs，存档信封校验用），每次存档读写调用一次
  * · 碰撞查询（v1.3.8）：colBegin/colAddBox/colAddCircle/colEnd 上传静态碰撞体世界（每次切图一次）；
  *   queryClear（线段通道）/ queryRay（射线）+ hitT/hitNx/hitNy/hitId 供视线、走位、子弹命中判定调用
+ * · 导航流场（v1.4.0）：navBuild 从碰撞世界烘焙可走性网格；navFlow 以目标为中心做有界 BFS 流场；
+ *   navDir 返回打包方向（高 16 位 x、低 16 位 y，各为 round(v·32767) 补码），navBlockedAt/navDistAt 调试查询
+ * · 摄像机（v1.4.0）：camConfigure 设视口/世界尺寸；camStep 每帧做边界钳制 + 指数平滑 + 震屏衰减 + 偏移采样；
+ *   camSnap 落位、camShake/camPunch 加震屏 / 冲击缩放、camReset 清特效
+ * · 输入映射（v1.4.0）：inputBind 自定义键位（独占 / 追加）、inputKeyDown/Up 喂物理键、inputDown/Pressed/Released
+ *   查动作按住 / 按下边沿 / 松开边沿、inputEndFrame 每帧清边沿、inputStick 做摇杆死区 + 曲线整形
  * · liblvengine.so 加载失败（缺对应 ABI 等）时 ok() 返回 false，页面自动改用内嵌的 lvengine.wasm（同一份 Rust 内核）继续运行（引擎内核没有 JS 实现）
  */
 public final class LVNativeBridge {
@@ -203,6 +209,186 @@ public final class LVNativeBridge {
         return LOADED ? nativeQueryStats() : "{}";
     }
 
+    // ---------------------------------------------------------------- 导航流场（v1.4.0，Rust nav.rs）
+
+    /** 从当前碰撞世界烘焙导航网格（cell 格边长、pad 膨胀、w×h 世界尺寸）；返回阻挡格数，-1 失败 */
+    @JavascriptInterface
+    public int navBuild(double cell, double pad, double w, double h) {
+        return LOADED ? nativeNavBuild(cell, pad, w, h) : -1;
+    }
+
+    /** 以 (tx, ty) 为目标重算流场（maxD <= 0 不限层数）；返回本轮访问格数 */
+    @JavascriptInterface
+    public int navFlow(double tx, double ty, int maxD) {
+        return LOADED ? nativeNavFlow(tx, ty, maxD) : 0;
+    }
+
+    /** 某点的流场方向：打包 int（高 16 位 x、低 16 位 y，round(v·32767) 补码） */
+    @JavascriptInterface
+    public int navDir(double x, double y) {
+        return LOADED ? nativeNavDir(x, y) : 0;
+    }
+
+    @JavascriptInterface
+    public double navDirX() {
+        return LOADED ? nativeNavDirX() : 0.0;
+    }
+
+    @JavascriptInterface
+    public double navDirY() {
+        return LOADED ? nativeNavDirY() : 0.0;
+    }
+
+    /** 格 (cx, cy) 是否阻挡：1 阻挡 / 0 自由 */
+    @JavascriptInterface
+    public int navBlockedAt(int cx, int cy) {
+        return LOADED ? nativeNavBlockedAt(cx, cy) : 1;
+    }
+
+    /** 格 (cx, cy) 当前流场距离（-1 未访问） */
+    @JavascriptInterface
+    public int navDistAt(int cx, int cy) {
+        return LOADED ? nativeNavDistAt(cx, cy) : -1;
+    }
+
+    @JavascriptInterface
+    public String navStats() {
+        return LOADED ? nativeNavStats() : "{}";
+    }
+
+    @JavascriptInterface
+    public double navFocusX() {
+        return LOADED ? nativeNavFocusX() : -9999.0;
+    }
+
+    @JavascriptInterface
+    public double navFocusY() {
+        return LOADED ? nativeNavFocusY() : -9999.0;
+    }
+
+    // ---------------------------------------------------------------- 2D 摄像机（v1.4.0，Rust camera.rs）
+
+    /** 配置视口与摄像机视野尺寸（逻辑像素）；返回 1 成功 */
+    @JavascriptInterface
+    public int camConfigure(double vw, double vh, double w, double h) {
+        return LOADED ? nativeCamConfigure(vw, vh, w, h) : 0;
+    }
+
+    @JavascriptInterface
+    public void camSnap(double x, double y) {
+        if (LOADED) nativeCamSnap(x, y);
+    }
+
+    @JavascriptInterface
+    public void camReset() {
+        if (LOADED) nativeCamReset();
+    }
+
+    @JavascriptInterface
+    public void camShake(double v) {
+        if (LOADED) nativeCamShake(v);
+    }
+
+    @JavascriptInterface
+    public void camPunch(double v) {
+        if (LOADED) nativeCamPunch(v);
+    }
+
+    /** 每帧步进：钳制目标 → 指数平滑 → 衰减 → 采样偏移；返回状态 JSON {x,y,ox,oy,trauma,punch,zoom,steps} */
+    @JavascriptInterface
+    public String camStep(double dt, double tx, double ty) {
+        return LOADED ? nativeCamStep(dt, tx, ty) : "{}";
+    }
+
+    @JavascriptInterface
+    public String camStats() {
+        return LOADED ? nativeCamStats() : "{}";
+    }
+
+    @JavascriptInterface
+    public double camZoom() {
+        return LOADED ? nativeCamZoom() : 1.0;
+    }
+
+    // ---------------------------------------------------------------- 输入映射（v1.4.0，Rust input.rs）
+
+    /** 绑定动作 → 物理键码（append=false 独占替换、true 追加，且同一键从其它动作移除）；1 新绑定 / 0 已有 / -1 失败 */
+    @JavascriptInterface
+    public int inputBind(String action, String code, boolean append) {
+        return LOADED ? nativeInputBind(action == null ? "" : action, code == null ? "" : code, append ? 1 : 0) : -1;
+    }
+
+    @JavascriptInterface
+    public int inputUnbind(String action) {
+        return LOADED ? nativeInputUnbind(action == null ? "" : action) : 0;
+    }
+
+    @JavascriptInterface
+    public int inputKeyDown(String code) {
+        return LOADED ? nativeInputKeyDown(code == null ? "" : code) : -1;
+    }
+
+    @JavascriptInterface
+    public int inputKeyUp(String code) {
+        return LOADED ? nativeInputKeyUp(code == null ? "" : code) : 0;
+    }
+
+    @JavascriptInterface
+    public void inputClear() {
+        if (LOADED) nativeInputClear();
+    }
+
+    @JavascriptInterface
+    public void inputEndFrame() {
+        if (LOADED) nativeInputEndFrame();
+    }
+
+    @JavascriptInterface
+    public int inputDown(String action) {
+        return LOADED ? nativeInputDown(action == null ? "" : action) : 0;
+    }
+
+    @JavascriptInterface
+    public int inputPressed(String action) {
+        return LOADED ? nativeInputPressed(action == null ? "" : action) : 0;
+    }
+
+    @JavascriptInterface
+    public int inputReleased(String action) {
+        return LOADED ? nativeInputReleased(action == null ? "" : action) : 0;
+    }
+
+    @JavascriptInterface
+    public void inputClearBindings() {
+        if (LOADED) nativeInputClearBindings();
+    }
+
+    /** 摇杆整形：屏幕坐标 (x 右, y 下) + 死区 + 曲线；结果用 stickX/stickY/stickLen 读取（游戏坐标 y 向上） */
+    @JavascriptInterface
+    public int inputStick(double x, double y, double dz, double curve) {
+        return LOADED ? nativeInputStick(x, y, dz, curve) : 0;
+    }
+
+    @JavascriptInterface
+    public double stickX() {
+        return LOADED ? nativeInputStickX() : 0.0;
+    }
+
+    @JavascriptInterface
+    public double stickY() {
+        return LOADED ? nativeInputStickY() : 0.0;
+    }
+
+    @JavascriptInterface
+    public double stickLen() {
+        return LOADED ? nativeInputStickLen() : 0.0;
+    }
+
+    @JavascriptInterface
+    public String inputStats() {
+        return LOADED ? nativeInputStats() : "{}";
+    }
+
     // ---------------------------------------------------------------- JNI（Rust: rust/lvengine/src/jni_api.rs）
 
     private static native String nativeVersion();
@@ -262,4 +448,72 @@ public final class LVNativeBridge {
     private static native int nativeHitId();
 
     private static native String nativeQueryStats();
+    // —— 导航流场（v1.4.0）——
+    private static native int nativeNavBuild(double cell, double pad, double w, double h);
+
+    private static native int nativeNavFlow(double tx, double ty, int maxD);
+
+    private static native int nativeNavDir(double x, double y);
+
+    private static native double nativeNavDirX();
+
+    private static native double nativeNavDirY();
+
+    private static native int nativeNavBlockedAt(int cx, int cy);
+
+    private static native int nativeNavDistAt(int cx, int cy);
+
+    private static native String nativeNavStats();
+
+    private static native double nativeNavFocusX();
+
+    private static native double nativeNavFocusY();
+
+    // —— 摄像机（v1.4.0）——
+    private static native int nativeCamConfigure(double vw, double vh, double w, double h);
+
+    private static native void nativeCamSnap(double x, double y);
+
+    private static native void nativeCamReset();
+
+    private static native void nativeCamShake(double v);
+
+    private static native void nativeCamPunch(double v);
+
+    private static native String nativeCamStep(double dt, double tx, double ty);
+
+    private static native String nativeCamStats();
+
+    private static native double nativeCamZoom();
+
+    // —— 输入映射（v1.4.0）——
+    private static native int nativeInputBind(String action, String code, int append);
+
+    private static native int nativeInputUnbind(String action);
+
+    private static native int nativeInputKeyDown(String code);
+
+    private static native int nativeInputKeyUp(String code);
+
+    private static native void nativeInputClear();
+
+    private static native void nativeInputEndFrame();
+
+    private static native int nativeInputDown(String action);
+
+    private static native int nativeInputPressed(String action);
+
+    private static native int nativeInputReleased(String action);
+
+    private static native void nativeInputClearBindings();
+
+    private static native int nativeInputStick(double x, double y, double dz, double curve);
+
+    private static native double nativeInputStickX();
+
+    private static native double nativeInputStickY();
+
+    private static native double nativeInputStickLen();
+
+    private static native String nativeInputStats();
 }

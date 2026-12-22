@@ -1,8 +1,11 @@
 //! LVEngine 原生内核：把 时钟(time) + 动态分辨率(drs) + 帧时间遥测(pacing) + 剖析器(profiler) + 场景上下文 组装成
 //! 与 WebView 逐帧对接的引擎对象；所有统计/诊断以 JSON 字符串吐出（JNI / WASM 共用）。
 
+use crate::camera::Camera;
 use crate::drs::Drs;
 use crate::hash::{crc32, hex8};
+use crate::input::InputState;
+use crate::nav::{NavWorld, FOCUS_NONE};
 use crate::pacing::Pacing;
 use crate::profiler::Profiler;
 use crate::query::{QueryWorld, KIND_CIRCLE, KIND_RECT, KIND_WALL};
@@ -39,6 +42,12 @@ pub struct Engine {
     pub profiler: Profiler,
     pub rng: Rng,
     pub query: QueryWorld,
+    /// v1.4.0：导航网格 + 有界流场寻路
+    pub nav: NavWorld,
+    /// v1.4.0：2D 摄像机（跟随 / 边界钳制 / 震屏 / 冲击缩放）
+    pub camera: Camera,
+    /// v1.4.0：输入动作映射（键位绑定 / 按键边沿 / 摇杆整形）
+    pub input: InputState,
     pub scene: SceneId,
     pub playing: bool,
     pub running: bool,
@@ -107,6 +116,9 @@ impl Engine {
             profiler: Profiler::new(),
             rng: Rng::new(),
             query: QueryWorld::new(),
+            nav: NavWorld::new(),
+            camera: Camera::new(),
+            input: InputState::new(),
             scene: SceneId::Boot,
             playing: false,
             running: false,
@@ -233,6 +245,166 @@ impl Engine {
     /// 碰撞查询诊断 JSON（对应 JS query.stats）
     pub fn query_stats_json(&self) -> String {
         self.query.stats_json()
+    }
+
+    // ———————— 导航流场（v1.4.0，对应 JS LVEngine.nav） ————————
+
+    /// 从当前碰撞世界烘焙导航网格（cell 格边长、pad 膨胀量、w×h 世界尺寸）；返回阻挡格数，-1 = 失败
+    pub fn nav_build(&mut self, cell: f64, pad: f64, w: f64, h: f64) -> i32 {
+        let q = &self.query;
+        self.nav.build(q, cell, pad, w, h)
+    }
+
+    /// 重算流场（max_d <= 0 表示不限层数）；返回本轮访问格数
+    pub fn nav_flow(&mut self, tx: f64, ty: f64, max_d: i32) -> i32 {
+        self.nav.flow(tx, ty, max_d)
+    }
+
+    /// 某点的流场方向（单位向量，写入 last_dir）
+    pub fn nav_dir(&mut self, x: f64, y: f64) -> (f64, f64) {
+        self.nav.dir(x, y)
+    }
+
+    pub fn nav_stats_json(&self) -> String {
+        self.nav.stats_json()
+    }
+
+    /// 导出当前流场：`d,..`（各行距离，-1 未访问）。从行 rows-1 往下输出（屏幕坐标：低行在下、先输出）
+    pub fn nav_dump_flow(&self) -> String {
+        let mut out = String::with_capacity(self.nav.cols * self.nav.rows * 3 + 8);
+        out.push_str("d;");
+        for row in (0..self.nav.rows).rev() {
+            if row + 1 < self.nav.rows {
+                out.push('/');
+            }
+            for col in 0..self.nav.cols {
+                if col > 0 {
+                    out.push(',');
+                }
+                out.push_str(&self.nav.dist_at(col as i32, row as i32).to_string());
+            }
+        }
+        out
+    }
+
+    /// 导出可走性网格：`w;` + 各行 '0'/'1'（1 = 阻挡），同样从最后一行往上
+    pub fn nav_dump_grid(&self) -> String {
+        let mut out = String::with_capacity(self.nav.cols * self.nav.rows + 8);
+        out.push_str("w;");
+        let rows = self.nav.rows;
+        let cols = self.nav.cols;
+        for row in (0..rows).rev() {
+            if row + 1 < rows {
+                out.push('/');
+            }
+            for col in 0..cols {
+                out.push(if self.nav.blocked_at(col as i32, row as i32) != 0 { '1' } else { '0' });
+            }
+        }
+        out
+    }
+
+    /// 最近一次 flow() 记录的 focus（无则回退 FOCUS_NONE）
+    pub fn nav_focus_x(&self) -> f64 {
+        if self.nav.focus_x.is_finite() { self.nav.focus_x } else { FOCUS_NONE }
+    }
+    pub fn nav_focus_y(&self) -> f64 {
+        if self.nav.focus_y.is_finite() { self.nav.focus_y } else { FOCUS_NONE }
+    }
+
+    // ———————— 摄像机（v1.4.0，对应 JS LVEngine.camera） ————————
+
+    /// 配置视口与摄像机视野尺寸（逻辑像素）；1 = 成功
+    pub fn cam_configure(&mut self, vw: f64, vh: f64, w: f64, h: f64) -> i32 {
+        if self.camera.configure(vw, vh, w, h) {
+            1
+        } else {
+            0
+        }
+    }
+
+    pub fn cam_snap(&mut self, x: f64, y: f64) {
+        self.camera.snap(x, y);
+    }
+
+    /// 清空震屏 / 冲击 / 偏移
+    pub fn cam_reset(&mut self) {
+        self.camera.reset_fx();
+    }
+
+    pub fn cam_shake(&mut self, v: f64) {
+        self.camera.shake(v);
+    }
+
+    pub fn cam_punch(&mut self, v: f64) {
+        self.camera.punch_add(v);
+    }
+
+    /// 每帧步进：钳制目标 → 指数平滑 → 衰减震动/冲击 → 采样震动偏移；返回状态 JSON
+    pub fn cam_step_json(&mut self, dt: f64, tx: f64, ty: f64) -> String {
+        let rng = &mut self.rng;
+        self.camera.step(dt, tx, ty, rng);
+        self.camera.state_json()
+    }
+
+    pub fn cam_stats_json(&self) -> String {
+        self.camera.stats_json()
+    }
+    pub fn cam_x(&self) -> f64 {
+        self.camera.x
+    }
+    pub fn cam_y(&self) -> f64 {
+        self.camera.y
+    }
+    pub fn cam_ox(&self) -> f64 {
+        self.camera.ox
+    }
+    pub fn cam_oy(&self) -> f64 {
+        self.camera.oy
+    }
+    pub fn cam_zoom(&self) -> f64 {
+        self.camera.zoom()
+    }
+
+    // ———————— 输入映射（v1.4.0，对应 JS LVEngine.input） ————————
+
+    pub fn input_bind(&mut self, action: &str, code: &str, append: bool) -> i32 {
+        self.input.bind(action, code, append)
+    }
+    pub fn input_unbind_action(&mut self, action: &str) -> i32 {
+        self.input.unbind_action(action)
+    }
+    pub fn input_key_down(&mut self, code: &str) -> i32 {
+        self.input.key_down(code)
+    }
+    pub fn input_key_up(&mut self, code: &str) -> i32 {
+        self.input.key_up(code)
+    }
+    pub fn input_clear(&mut self) {
+        self.input.clear_keys();
+    }
+    pub fn input_end_frame(&mut self) {
+        self.input.end_frame();
+    }
+    pub fn input_down(&self, action: &str) -> bool {
+        self.input.down(action)
+    }
+    pub fn input_pressed(&self, action: &str) -> bool {
+        self.input.pressed(action)
+    }
+    pub fn input_released(&self, action: &str) -> bool {
+        self.input.released(action)
+    }
+    /// 摇杆整形：输入屏幕坐标 (x 右, y 下)，返回 (x, y, len)（游戏坐标，y 上）
+    pub fn input_stick(&mut self, x: f64, y: f64, dz: f64, curve: f64) -> (f64, f64, f64) {
+        let s = self.input.stick(x, y, dz, curve);
+        (s.x, s.y, s.len)
+    }
+    pub fn input_clear_bindings(&mut self) {
+        self.input.clear_bindings();
+    }
+    pub fn input_stats_json(&self) -> String {
+        self.input.stats_json()
     }
 
     pub fn active(&self) -> bool {
@@ -377,7 +549,7 @@ impl Engine {
         let p = self.pacing.stats();
         let a = &self.profiler.avg;
         format!(
-            "{{\"fps\":{},\"low1\":{},\"total\":{},\"u\":{},\"r\":{},\"p\":{},\"steps\":{},\"samples\":{},\"drs\":{},\"enabled\":{},\"segs\":{},\"rays\":{}}}",
+            "{{\"fps\":{},\"low1\":{},\"total\":{},\"u\":{},\"r\":{},\"p\":{},\"steps\":{},\"samples\":{},\"drs\":{},\"enabled\":{},\"segs\":{},\"rays\":{},\"navFlows\":{},\"navCells\":{}}}",
             jnum(round_to(self.time.fps, 1)),
             jnum(p.low1_fps),
             jnum(round_to(a.total, 1)),
@@ -389,7 +561,9 @@ impl Engine {
             jnum(self.drs.scale),
             if self.drs.enabled { 1 } else { 0 },
             self.query.segs,
-            self.query.rays
+            self.query.rays,
+            self.nav.flows,
+            self.nav.last_visited
         )
     }
 
@@ -398,7 +572,7 @@ impl Engine {
         // 载体内核形态：APK = JNI + liblvengine.so；浏览器 = 内嵌 lvengine.wasm（同一份 Rust 代码的 wasm32 构建）
         let (kind, lib) = if cfg!(target_arch = "wasm32") { ("wasm", "lvengine.wasm") } else { ("jni", "liblvengine.so") };
         format!(
-            "{{\"version\":{},\"lib\":{},\"kind\":{},\"abi\":{},\"core\":\"rust\",\"fps\":{},\"frame\":{},\"samples\":{},\"avgMs\":{{\"update\":{},\"render\":{},\"present\":{},\"total\":{}}},\"lastSteps\":{},\"drs\":{},\"pacing\":{},\"fixedStepMs\":{},\"maxSteps\":{},\"running\":{},\"scene\":{},\"sceneLabel\":{},\"playing\":{},\"active\":{},\"points\":{},\"rng\":{},\"query\":{}}}",
+            "{{\"version\":{},\"lib\":{},\"kind\":{},\"abi\":{},\"core\":\"rust\",\"fps\":{},\"frame\":{},\"samples\":{},\"avgMs\":{{\"update\":{},\"render\":{},\"present\":{},\"total\":{}}},\"lastSteps\":{},\"drs\":{},\"pacing\":{},\"fixedStepMs\":{},\"maxSteps\":{},\"running\":{},\"scene\":{},\"sceneLabel\":{},\"playing\":{},\"active\":{},\"points\":{},\"rng\":{},\"query\":{},\"nav\":{},\"camera\":{},\"input\":{}}}",
             jstr(VERSION),
             jstr(lib),
             jstr(kind),
@@ -422,7 +596,10 @@ impl Engine {
             jbool(self.active()),
             SCENE_COUNT,
             self.rng_stats_json(),
-            self.query_stats_json()
+            self.query_stats_json(),
+            self.nav_stats_json(),
+            self.cam_stats_json(),
+            self.input_stats_json()
         )
     }
 
@@ -527,6 +704,61 @@ impl Engine {
             } else {
                 String::from("尚未装载（当前无活动地图）· 精确射线 / 通道测试待命")
             },
+        ));
+
+        // 导航流场（v1.4.0）：就绪时核对统计一致性；未烘焙时待命
+        let ns = self.nav.stats();
+        let nav_ok = if ns.ready {
+            ns.cols > 0 && ns.rows > 0 && ns.cells == ns.cols * ns.rows && ns.blocked + ns.free == ns.cells && (ns.flows == 0 || ns.last_visited > 0)
+        } else {
+            ns.cells == 0 && ns.flows == 0
+        };
+        items.push((
+            String::from("导航流场（Rust）"),
+            nav_ok,
+            if ns.ready {
+                format!(
+                    "网格 {}×{}（{}px · 膨胀 {}）· 阻挡 {}/{} 格 · 流场 {} 次 · 方向 {} 次 · 最近展开 {} 格",
+                    ns.cols, ns.rows, ns.cell, ns.pad, ns.blocked, ns.cells, ns.flows, ns.dirs, ns.last_visited
+                )
+            } else {
+                String::from("尚未烘焙（当前无活动地图）· 流场寻路待命")
+            },
+        ));
+
+        // 摄像机（v1.4.0）
+        let cs = &self.camera;
+        let cam_ok = if cs.configured {
+            cs.vw > 0.0 && cs.vh > 0.0 && cs.w > 0.0 && cs.h > 0.0 && cs.x.is_finite() && cs.y.is_finite() && cs.trauma >= 0.0 && cs.trauma <= crate::camera::TRAUMA_MAX + 1e-9 && cs.punch >= 0.0 && cs.punch <= crate::camera::PUNCH_MAX + 1e-9
+        } else {
+            cs.steps == 0 && cs.trauma == 0.0 && cs.punch == 0.0
+        };
+        items.push((
+            String::from("摄像机跟随（Rust）"),
+            cam_ok,
+            if cs.configured {
+                format!(
+                    "视口 {}×{} · 世界 {}×{} · 步进 {} 帧 · 震屏 {:.2} / 冲击 {:.2} · 位置 ({:.0},{:.0})",
+                    round_to(cs.vw, 0), round_to(cs.vh, 0), round_to(cs.w, 0), round_to(cs.h, 0), cs.steps, cs.trauma, cs.punch, cs.x, cs.y
+                )
+            } else {
+                String::from("未配置（当前无活动视口）· 跟随 / 边界钳制 / 震屏待命")
+            },
+        ));
+
+        // 输入映射（v1.4.0）
+        let ia = &self.input;
+        let n_act = ia.stats_actions();
+        let n_keys = ia.stats_keys();
+        let n_bound = ia.stats_bound_codes();
+        let inp_ok = n_act <= crate::input::MAX_ACTIONS && n_keys <= crate::input::MAX_KEYS && (n_act == 0 || n_bound > 0);
+        items.push((
+            String::from("输入映射（Rust）"),
+            inp_ok,
+            format!(
+                "{} 个动作 · {} 个绑定键 · 按住记录 {} 键 · 摇杆死区 {:.2} / 曲线 {:.2}",
+                n_act, n_bound, n_keys, crate::input::DEFAULT_DZ, crate::input::DEFAULT_CURVE
+            ),
         ));
 
         let mut out = String::from("[");
@@ -703,7 +935,7 @@ mod tests {
         }
         let s = e.selftest_json();
         assert!(!s.contains("\"ok\":false"), "selfest 应全部通过: {}", s);
-        assert_eq!(s.matches("\"ok\":true").count(), 8);
+        assert_eq!(s.matches("\"ok\":true").count(), 11);
     }
 
     #[test]
@@ -756,4 +988,98 @@ mod tests {
         assert!(!e.query.ready && e.query.colliders.is_empty());
         assert!(e.query_clear(100.0, 240.0, 420.0, 240.0, 0.0, 0), "未装载时 clear 视为畅通");
     }
+
+    #[test]
+    fn nav_camera_input_through_engine() {
+        let mut e = Engine::new();
+        // —— 导航 ——
+        assert_eq!(e.nav_build(32.0, 14.0, 1000.0, 600.0), -1, "尚未登记碰撞世界 → 失败");
+        e.col_begin(160.0, 40.0, 1000.0, 600.0);
+        e.col_add_box(0, 0, 300.0, 200.0, 340.0, 280.0);
+        e.col_add_box(1, 1, 500.0, 300.0, 560.0, 360.0);
+        e.col_add_circle(2, 150.0, 150.0, 30.0);
+        assert_eq!(e.col_end(), 3);
+        let n = e.nav_build(32.0, 14.0, 1000.0, 600.0);
+        assert!(n > 0 && e.nav.ready, "n={}", n);
+        let v = e.nav_flow(950.0, 320.0, 56);
+        assert!(v > 0);
+        let (dx, dy) = e.nav_dir(100.0, 320.0);
+        assert!(dx > 0.0 && (dx * dx + dy * dy - 1.0).abs() < 1e-9, "{} {}", dx, dy);
+        let dump = e.nav_dump_flow();
+        assert!(dump.starts_with("d;") && dump.matches('/').count() == e.nav.rows - 1, "{}", &dump[..60.min(dump.len())]);
+        let grid = e.nav_dump_grid();
+        assert!(grid.starts_with("w;") && grid.contains('1') && grid.matches('/').count() == e.nav.rows - 1);
+        assert!(e.nav_stats_json().contains("\"ready\":true"));
+        assert_eq!(e.nav_focus_x(), 950.0);
+        let o1 = e.overlay_json();
+        assert!(o1.contains(&format!("\"navFlows\":1,\"navCells\":{}", v)), "{}", o1);
+        let i1 = e.info_json();
+        assert!(i1.contains("\"nav\":{\"ready\":true") && i1.contains("\"camera\":{") && i1.contains("\"input\":{"), "{}", i1);
+        // —— 摄像机 ——
+        assert_eq!(e.cam_configure(800.0, 600.0, 1000.0, 600.0), 1);
+        assert_eq!(e.cam_configure(f64::NAN, 600.0, 1000.0, 600.0), 0);
+        e.cam_snap(500.0, 300.0);
+        let j1 = e.cam_step_json(0.016, 5000.0, -50.0);
+        assert!(j1.contains("\"x\":") && j1.contains("\"zoom\":1,"), "{}", j1);
+        assert!(e.cam_x() <= 600.0 + 1e-9 && e.cam_y() >= 300.0 - 1e-9, "钳制: {} {}", e.cam_x(), e.cam_y());
+        let draws_before = e.rng.draws();
+        e.cam_shake(1.0);
+        e.cam_punch(0.5);
+        let j2 = e.cam_step_json(0.016, 500.0, 300.0);
+        assert!(j2.contains("\"ox\":") && j2.contains("\"zoom\":"), "{}", j2);
+        assert_eq!(e.rng.draws(), draws_before + 2, "震屏偏移走引擎随机源");
+        assert!(e.cam_zoom() > 1.0);
+        e.cam_reset();
+        assert_eq!((e.cam_ox(), e.cam_oy()), (0.0, 0.0));
+        assert!(e.cam_stats_json().contains("\"steps\":2,"), "{}", e.cam_stats_json());
+        // —— 输入 ——
+        assert_eq!(e.input_bind("up", "KeyW", false), 1);
+        assert_eq!(e.input_bind("dash", "Space", false), 1);
+        assert_eq!(e.input_bind("dash", "ShiftLeft", true), 1);
+        assert_eq!(e.input_key_down("KeyW"), 1);
+        assert!(e.input_down("up") && e.input_pressed("up") && !e.input_released("up"));
+        e.input_end_frame();
+        assert!(e.input_down("up") && !e.input_pressed("up"));
+        assert_eq!(e.input_key_up("KeyW"), 1);
+        assert!(!e.input_down("up") && e.input_released("up"));
+        let (sx, sy, sl) = e.input_stick(0.0, -1.0, 0.0, 0.0);
+        assert!((sx).abs() < 1e-9 && (sy - 1.0).abs() < 1e-9 && (sl - 1.0).abs() < 1e-9);
+        let ij = e.input_stats_json();
+        assert!(ij.contains("\"name\":\"dash\",\"keys\":[\"Space\",\"ShiftLeft\"]"), "{}", ij);
+        // init() 一并复位三个新子系统
+        e.init();
+        assert!(!e.nav.ready && e.nav.stats().flows == 0);
+        assert!(!e.camera.configured && e.camera.steps == 0);
+        assert_eq!(e.input.stats_actions(), 0);
+    }
+
+    #[test]
+    fn selftest_subsystems_active_and_dormant_states_pass() {
+        // 待命状态（新引擎）
+        let mut e = Engine::new();
+        e.set_running(true);
+        e.resync(0.0);
+        e.tick(16.7, 0, 1.0, 1.0, 1.0);
+        let s0 = e.selftest_json();
+        assert!(!s0.contains("\"ok\":false"), "{}", s0);
+        assert_eq!(s0.matches("\"ok\":true").count(), 11);
+        assert!(s0.contains("尚未烘焙") && s0.contains("未配置") && s0.contains("0 个动作"), "{}", s0);
+        // 活动状态
+        e.col_begin(160.0, 40.0, 640.0, 640.0);
+        e.col_add_box(0, 0, 100.0, 100.0, 200.0, 200.0);
+        e.col_end();
+        assert!(e.nav_build(32.0, 0.0, 640.0, 640.0) > 0);
+        assert!(e.nav_flow(500.0, 500.0, 0) > 0);
+        e.cam_configure(640.0, 480.0, 640.0, 640.0);
+        e.cam_snap(320.0, 320.0);
+        e.cam_step_json(0.016, 400.0, 400.0);
+        e.input_bind("up", "KeyW", false);
+        e.input_bind("dash", "Space", false);
+        e.input_key_down("KeyW");
+        let s1 = e.selftest_json();
+        assert!(!s1.contains("\"ok\":false"), "{}", s1);
+        assert_eq!(s1.matches("\"ok\":true").count(), 11);
+        assert!(s1.contains("网格 20×20") && s1.contains("2 个动作 · 2 个绑定键"), "{}", s1);
+    }
+
 }

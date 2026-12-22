@@ -6,6 +6,11 @@
 //!     6 tick(now, fpsCap, u, r, p) / 7 drsStats / 8 pacing / 9 profiler / 10 overlay / 11 selftest / 12 info / 13 version
 //!     14 rngSeed(seed) / 15 rngNext -> i32 = floor(u*2^31) / 16 rngStats / 17 queryStats
 //!   碰撞查询（v1.3.8）走独立导出：lv_col_begin/lv_col_box/lv_col_circle/lv_col_end、lv_query_clear、lv_query_ray、lv_hit_t/nx/ny/id
+//!   导航流场 / 摄像机 / 输入映射（v1.4.0）走独立导出：
+//!     lv_nav_build/lv_nav_flow/lv_nav_dir(打包)/lv_nav_dir_x/lv_nav_dir_y/lv_nav_blocked_at/lv_nav_dist_at/lv_nav_stats/lv_nav_focus_x/lv_nav_focus_y/lv_nav_dump_grid/lv_nav_dump_flow
+//!     lv_cam_configure/lv_cam_snap/lv_cam_reset/lv_cam_shake/lv_cam_punch/lv_cam_step/lv_cam_stats
+//!     lv_input_bind/lv_input_unbind/lv_input_key_down/lv_input_key_up/lv_input_clear/lv_input_end_frame/lv_input_down/lv_input_pressed/lv_input_released/lv_input_clear_bindings/lv_input_stick/lv_stick_x/lv_stick_y/lv_stick_len/lv_input_stats
+//!   字符串输入经 INBUF（lv_in_ptr 写入 UTF-8）：前 len 字节读取；lv_input_bind 为 action[0..alen] + code[alen..alen+clen]
 
 use crate::engine::Engine;
 use crate::VERSION;
@@ -130,6 +135,18 @@ pub extern "C" fn lv_call(op: i32, a: f64, b: f64, c: f64, d: f64, e: f64) -> i3
         }
         17 => {
             let s = with_engine(String::from("{}"), |en| en.query_stats_json());
+            set_out(s)
+        }
+        18 => {
+            let s = with_engine(String::from("{}"), |en| en.nav_stats_json());
+            set_out(s)
+        }
+        19 => {
+            let s = with_engine(String::from("{}"), |en| en.cam_stats_json());
+            set_out(s)
+        }
+        20 => {
+            let s = with_engine(String::from("{}"), |en| en.input_stats_json());
             set_out(s)
         }
         _ => 0,
@@ -258,4 +275,257 @@ pub extern "C" fn lv_hit_ny() -> f64 {
 #[no_mangle]
 pub extern "C" fn lv_hit_id() -> i32 {
     with_engine(-1, |en| en.hit_id())
+}
+
+// ---------------------------------------------------------------------------------------------
+// 导航流场（v1.4.0）：lv_nav_build / lv_nav_flow / lv_nav_dir（返回打包方向 i32：高 16 位 x、低 16 位 y，
+//   各为 round(v*32767) 的二进制补码；JS 侧 (v>>16)/32767 与 ((v<<16)>>16)/32767 还原）/
+//   lv_nav_dir_x / lv_nav_dir_y（精确值）/ lv_nav_blocked_at / lv_nav_dist_at / lv_nav_stats / lv_nav_dump_grid / lv_nav_dump_flow
+// ---------------------------------------------------------------------------------------------
+
+static mut LAST_DIR: (f64, f64) = (0.0, 0.0);
+
+fn pack_dir(x: f64, y: f64) -> i32 {
+    let q = |v: f64| -> i32 {
+        let v = if v.is_finite() { v } else { 0.0 };
+        (v * 32767.0).round().clamp(-32767.0, 32767.0) as i32
+    };
+    let rx = q(x);
+    let ry = q(y);
+    ((rx & 0xFFFF) << 16) | (ry & 0xFFFF)
+}
+
+/// 读取 INBUF[0..len] 的 UTF-8 字符串（越界自动截断）
+fn in_str(len: i32) -> String {
+    let cap = INBUF_CAP as usize;
+    let n = if len <= 0 { 0 } else { (len as usize).min(cap) };
+    if n == 0 {
+        return String::new();
+    }
+    unsafe {
+        let p = std::ptr::addr_of!(INBUF) as *const u8;
+        let bytes = std::slice::from_raw_parts(p, n);
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+
+/// 读取 INBUF[off..off+len]（字节偏移，越界自动截断）
+fn in_str_at(off: i32, len: i32) -> String {
+    let cap = INBUF_CAP as usize;
+    let o = if off <= 0 { 0 } else { off as usize };
+    if o >= cap || len <= 0 {
+        return String::new();
+    }
+    let end = (o + len as usize).min(cap);
+    unsafe {
+        let p = (std::ptr::addr_of!(INBUF) as *const u8).add(o);
+        let bytes = std::slice::from_raw_parts(p, end - o);
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn lv_nav_build(cell: f64, pad: f64, w: f64, h: f64) -> i32 {
+    with_engine(-1, |en| en.nav_build(cell, pad, w, h))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_nav_flow(tx: f64, ty: f64, max_d: i32) -> i32 {
+    with_engine(0, |en| en.nav_flow(tx, ty, max_d))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_nav_dir(x: f64, y: f64) -> i32 {
+    with_engine(0, |en| {
+        let (dx, dy) = en.nav_dir(x, y);
+        unsafe {
+            LAST_DIR = (dx, dy);
+        }
+        pack_dir(dx, dy)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn lv_nav_dir_x() -> f64 {
+    unsafe { LAST_DIR.0 }
+}
+
+#[no_mangle]
+pub extern "C" fn lv_nav_dir_y() -> f64 {
+    unsafe { LAST_DIR.1 }
+}
+
+#[no_mangle]
+pub extern "C" fn lv_nav_blocked_at(cx: i32, cy: i32) -> i32 {
+    with_engine(1, |en| en.nav.blocked_at(cx, cy))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_nav_dist_at(cx: i32, cy: i32) -> i32 {
+    with_engine(-1, |en| en.nav.dist_at(cx, cy))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_nav_stats() -> i32 {
+    let s = with_engine(String::from("{}"), |en| en.nav_stats_json());
+    set_out(s)
+}
+
+#[no_mangle]
+pub extern "C" fn lv_nav_focus_x() -> f64 {
+    with_engine(crate::nav::FOCUS_NONE, |en| en.nav_focus_x())
+}
+
+#[no_mangle]
+pub extern "C" fn lv_nav_focus_y() -> f64 {
+    with_engine(crate::nav::FOCUS_NONE, |en| en.nav_focus_y())
+}
+
+#[no_mangle]
+pub extern "C" fn lv_nav_dump_grid() -> i32 {
+    let s = with_engine(String::new(), |en| en.nav_dump_grid());
+    set_out(s)
+}
+
+#[no_mangle]
+pub extern "C" fn lv_nav_dump_flow() -> i32 {
+    let s = with_engine(String::new(), |en| en.nav_dump_flow());
+    set_out(s)
+}
+
+// ---------------------------------------------------------------------------------------------
+// 摄像机（v1.4.0）：lv_cam_configure / lv_cam_snap / lv_cam_reset / lv_cam_shake / lv_cam_punch / lv_cam_step / lv_cam_stats
+// ---------------------------------------------------------------------------------------------
+
+#[no_mangle]
+pub extern "C" fn lv_cam_configure(vw: f64, vh: f64, w: f64, h: f64) -> i32 {
+    with_engine(0, |en| en.cam_configure(vw, vh, w, h))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_cam_snap(x: f64, y: f64) {
+    with_engine((), |en| en.cam_snap(x, y));
+}
+
+#[no_mangle]
+pub extern "C" fn lv_cam_reset() {
+    with_engine((), |en| en.cam_reset());
+}
+
+#[no_mangle]
+pub extern "C" fn lv_cam_shake(v: f64) {
+    with_engine((), |en| en.cam_shake(v));
+}
+
+#[no_mangle]
+pub extern "C" fn lv_cam_punch(v: f64) {
+    with_engine((), |en| en.cam_punch(v));
+}
+
+#[no_mangle]
+pub extern "C" fn lv_cam_step(dt: f64, tx: f64, ty: f64) -> i32 {
+    let s = with_engine(String::from("{}"), |en| en.cam_step_json(dt, tx, ty));
+    set_out(s)
+}
+
+#[no_mangle]
+pub extern "C" fn lv_cam_stats() -> i32 {
+    let s = with_engine(String::from("{}"), |en| en.cam_stats_json());
+    set_out(s)
+}
+
+#[no_mangle]
+pub extern "C" fn lv_cam_zoom() -> f64 {
+    with_engine(1.0, |en| en.cam_zoom())
+}
+
+// ---------------------------------------------------------------------------------------------
+// 输入映射（v1.4.0）：动作 / 键码字符串经 INBUF 传入（UTF-8 字节长度）
+// ---------------------------------------------------------------------------------------------
+
+#[no_mangle]
+pub extern "C" fn lv_input_bind(alen: i32, clen: i32, append: i32) -> i32 {
+    let action = in_str_at(0, alen);
+    let code = in_str_at(alen, clen);
+    with_engine(-1, |en| en.input_bind(&action, &code, append != 0))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_input_unbind(alen: i32) -> i32 {
+    let action = in_str(alen);
+    with_engine(0, |en| en.input_unbind_action(&action))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_input_key_down(len: i32) -> i32 {
+    let code = in_str(len);
+    with_engine(-1, |en| en.input_key_down(&code))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_input_key_up(len: i32) -> i32 {
+    let code = in_str(len);
+    with_engine(0, |en| en.input_key_up(&code))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_input_clear() {
+    with_engine((), |en| en.input_clear());
+}
+
+#[no_mangle]
+pub extern "C" fn lv_input_end_frame() {
+    with_engine((), |en| en.input_end_frame());
+}
+
+#[no_mangle]
+pub extern "C" fn lv_input_down(len: i32) -> i32 {
+    let action = in_str(len);
+    with_engine(0, |en| if en.input_down(&action) { 1 } else { 0 })
+}
+
+#[no_mangle]
+pub extern "C" fn lv_input_pressed(len: i32) -> i32 {
+    let action = in_str(len);
+    with_engine(0, |en| if en.input_pressed(&action) { 1 } else { 0 })
+}
+
+#[no_mangle]
+pub extern "C" fn lv_input_released(len: i32) -> i32 {
+    let action = in_str(len);
+    with_engine(0, |en| if en.input_released(&action) { 1 } else { 0 })
+}
+
+#[no_mangle]
+pub extern "C" fn lv_input_clear_bindings() {
+    with_engine((), |en| en.input_clear_bindings());
+}
+
+#[no_mangle]
+pub extern "C" fn lv_input_stick(x: f64, y: f64, dz: f64, curve: f64) -> i32 {
+    with_engine(0, |en| {
+        en.input_stick(x, y, dz, curve);
+        1
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn lv_stick_x() -> f64 {
+    with_engine(0.0, |en| en.input.stick.x)
+}
+
+#[no_mangle]
+pub extern "C" fn lv_stick_y() -> f64 {
+    with_engine(0.0, |en| en.input.stick.y)
+}
+
+#[no_mangle]
+pub extern "C" fn lv_stick_len() -> f64 {
+    with_engine(0.0, |en| en.input.stick.len)
+}
+
+#[no_mangle]
+pub extern "C" fn lv_input_stats() -> i32 {
+    let s = with_engine(String::from("{}"), |en| en.input_stats_json());
+    set_out(s)
 }
