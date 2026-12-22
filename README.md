@@ -3,8 +3,8 @@
 复古邪典（cult）俯视角射击小游戏 —— 单文件 HTML5 游戏（自研引擎 **LVEngine** 驱动）+ 原生 Android 在线壳 APK。
 
 - 🎮 **在线试玩（GitHub Pages）**：<https://qwertyuio12378.github.io/lamb-vespers/>
-- 📱 **安卓 APK 下载**：[`apk/lamb-vespers-v1.3.0.apk`](apk/lamb-vespers-v1.3.0.apk)（约 1.2 MB，含 Rust 原生引擎 `liblvengine.so`，也可在 [Releases](../../releases) 页面下载）
-- 🔗 **APK 直链**：<https://qwertyuio12378.github.io/lamb-vespers/apk/lamb-vespers-v1.3.0.apk>
+- 📱 **安卓 APK 下载**：[`apk/lamb-vespers-v1.3.1.apk`](apk/lamb-vespers-v1.3.1.apk)（约 1.3 MB，含 Rust 原生引擎 `liblvengine.so`，也可在 [Releases](../../releases) 页面下载）
+- 🔗 **APK 直链**：<https://qwertyuio12378.github.io/lamb-vespers/apk/lamb-vespers-v1.3.1.apk>
 
 ![icon](android/design/icon-512.png)
 
@@ -22,16 +22,16 @@
 
 | 子系统 | 说明 |
 | --- | --- |
-| Kernel | 模块注册表（`LVEngine.define/get`）、事件总线（`on/off/emit`，场景切换会广播 `scene:change`）、健康自检 `LVEngine.selftest()`、全局单例 `window.LVEngine`（v1.3.0）。`LVEngine.core` 标明内核：APK 里是 `rust`，浏览器 / 原生库不可用时是 `js` |
+| Kernel | 模块注册表（`LVEngine.define/get`）、事件总线（`on/off/emit`，场景切换会广播 `scene:change`）、健康自检 `LVEngine.selftest()`、全局单例 `window.LVEngine`（v1.3.1）。`LVEngine.core` 标明内核：可用时恒为 `rust`（`LVEngine.nativeKind` = `jni` / `wasm` 标明载体），没有任何原生内核可用时是 `none`（引擎不启动，只显示提示层） |
 | Time / Loop | 固定时间步 **1/60 s**（每帧最多 4 个逻辑子步，追不上就丢弃积压防止螺旋卡顿）+ 引擎级帧率上限**截止时刻累加器**（45 / 120 这类非整除上限也能贴合平均帧率）+ 切后台回前台自动重同步时钟；逻辑、渲染、合成三阶段分别计时 |
 | Scenes | 场景管理器：`attract`（大厅/序幕）、`chapter`、`base`、`road`、`interior`、`paused`、`boat`（晨星号离港）、`evac3d`（第一人称撤离）、`dead`、`over`，随游戏状态自动同步并触发 enter/exit 事件；**场景级内部分辨率 `renderScale` + 像素预算 `pixelBudget`**（大厅序幕：`renderScale 0.85` 且总像素预算 64 万，1440×900→0.70×、1920×1080→0.56×；切场景自动触发 `resizeView()` 并恢复） |
 | DRS | **动态分辨率缩放**：只对游戏场景（`gameplay:true` 且游玩中）生效，每 30 帧结算一个窗口——JS 工时 > 预算×0.92，或帧间隔 > 预算×1.25，或窗口内掉帧（帧间隔 > 预算×1.25 的帧）≥ 3 帧时，内部分辨率 **-0.08**（冷却 900ms）；工时 < 预算×0.45 且帧间隔 < 预算×1.05 连续 2 个窗口时 **+0.04**（冷却 3500ms，且 15 秒内连续下调会让所需连续快窗口数翻倍：2→4→8…上限 480，防抖动）；范围 0.55×～1.0×，预算 = 1000 / min(帧率上限, 60)；切场景 / 复位后的头 12 帧为预热期（地图烘焙、后期层重烤）不参与结算；切场景 / 改画质 / 改帧率自动复位 1×；`LVEngine.drs.stats()` 可查当前系数与升降次数 |
 | Renderer | 双后端合成器，`auto` 自动选择：**WebGL 后端**（`#lvStage` 整屏片元着色器：色散 / 扫描线 / 滚动亮带 / 动态胶片颗粒 / 划痕 / 暗角 / S 形调色 / 受伤红屏 / 酸液绿屏，`texSubImage2D` 纹理复用上传）；**Canvas2D 后端**（预烘焙离屏后期层按设备像素 1:1 直贴 + 双噪声帧交替，替掉原来 4 层 DOM `mix-blend-mode` 混合特效，检测到 SwiftShader 等软件渲染或 WebGL 不可用时自动选用）；撤离过场的“只留扫描线”后期由场景管理器 `scanOnly` 驱动 |
 | Profiler | update / render / present 分阶段 EMA 耗时、FPS、当前场景缩放（`sceneScale`）；**帧时间遥测**（最近 180 帧环形缓冲：均值 / p95 / p99 / 1% low / 卡顿次数）；`LVEngine.profiler.overlay(true)` 或 `LV_DEBUG.engineOverlay()` 打开性能浮层；`LV_DEBUG.engine()` 查看快照 |
 | Pool | 通用对象池（`acquire/release/stats`） |
-| **Native（v1.3.0，Rust 原生内核）** | APK 内置 `liblvengine.so`（Rust 编写，`rust/lvengine`）→ JNI `LVNativeBridge` → `addJavascriptInterface` 注入 `window.LVNative`。**Time 固定时间步时钟 + 帧率上限节流、DRS 动态分辨率状态机、帧时间遥测 pacing、Profiler 采样、场景上下文**全部在 Rust 原生代码里执行（每帧 1 次 `LVNative.tick(now, fpsCap, prevU, prevR, prevP)` 返回紧凑 JSON；统计 / 自检 / 浮层按需调用），JS 只负责 Canvas/WebGL 渲染与 DOM；`liblvengine.so` 加载失败或桥抛出异常会**自动回退**到本文件里的同款 JS 实现（桌面浏览器一直走 JS 回退），行为逐项一致 |
+| **Native（v1.3.1，Rust 原生内核 · 唯一内核实现）** | 内核（固定时间步时钟 / 帧率上限节流 / DRS 动态分辨率状态机 / 帧时间遥测 pacing / Profiler 采样 / 场景上下文）**只有一份 Rust 实现**（`rust/lvengine`），`engine.js` 里**不再有任何 JS 引擎实现/回退**：`drs.feed`、`time._sample`、`loop._tickJs`、`profiler.endFrame` 已全部删除。两种载体跑的是同一份 Rust 代码、同一个 JSON 协议：**Android APK** → `window.LVNative`（`LVNativeBridge` JNI）→ `liblvengine.so`；**浏览器 / 网页版** → `index.html` 里内嵌的 `<script id="lvWasm">`（`lvengine.wasm` 的 base64，同步 `new WebAssembly.Module/Instance` 实例化），接口与 JNI 桥同名同参。两者都不可用（WebAssembly 被禁用且无 `window.LVNative`，或原生内核运行中抛异常）→ `LVEngine.available=false` / `core=halted`：**不启动引擎、不出帧、不兜底**，全屏提示层 `#lvEngGate`（「LVENGINE · RUST CORE REQUIRED / 引擎内核未启动」）。JS 侧只剩渲染（Canvas2D / WebGL）、DOM、音频与逐帧调用原生 `tick()` 的薄胶水层 |
 
-### Rust 原生内核（`rust/lvengine`，v1.3.0）
+### Rust 原生内核（`rust/lvengine`，v1.3.1）
 
 | 模块 | 说明 |
 | --- | --- |
@@ -42,11 +42,12 @@
 | `src/scenes.rs` | 11 个场景表（boot / attract / chapter / base / road / interior / paused / boat / evac3d / dead / over），gameplay 标志决定 DRS 是否生效 |
 | `src/engine.rs` | 每帧状态机：入口结算上一帧（profiler.endFrame → pacing.push → drs.feed）→ 节流 / 时钟 / 固定步数 → 返回 JSON；以及 `drs_stats_json / pacing_json / profiler_json / overlay_json / info_json / selftest_json` |
 | `src/jni_api.rs` | 14 个 `Java_com_lambvespers_game_LVNativeBridge_native*` JNI 导出（只依赖 std + `jni` crate） |
-| `src/wasm_api.rs` | `wasm32-unknown-unknown` 的 C ABI 导出（`lv_call(op,a,b,c,d,e)`），让桌面 Playwright 用**同一份 Rust 代码**冒充 `window.LVNative` 做端到端联调（原生路径 8 组 + DRS 真实降档 + 容错回退全部通过） |
+| `src/wasm_api.rs` | `wasm32-unknown-unknown` 的 C ABI 导出（`lv_call(op,a,b,c,d,e)` + `lv_out_ptr/lv_out_len`）：`rust/build_wasm.sh` 用它构建 `rust/lvengine.wasm`（~70 KB），**内嵌进 `index.html` 当网页版的内核**（同一份 Rust 代码、同一套 op 编号/JSON 协议），Playwright 也用它冒充 `window.LVNative` 做 JNI 路径联调 |
 
 - JNI 桥：`android/app/src/main/java/com/lambvespers/game/LVNativeBridge.java`（`@JavascriptInterface`：`ok/version/init/resync/setRunning/setScene/setDrs/drsReset/tick/drsStats/pacing/profiler/overlay/selftest/info`），`MainActivity` 在 `loadUrl` 之前 `addJavascriptInterface(new LVNativeBridge(), "LVNative")`
-- 产物：`jniLibs/arm64-v8a/liblvengine.so`（~355 KB）、`jniLibs/armeabi-v7a/liblvengine.so`（~250 KB），仅依赖 `libc.so / libdl.so`，`-Wl,-z,max-page-size=16384`（16 KB 页对齐）
-- 设置面板「引擎信息」显示 `原生内核：Rust liblvengine.so v1.3.0`；性能浮层前缀 `Rust核`；`LVEngine.selftest()` 里 6 项原生检查（固定时间步 / 动态分辨率 / 主循环 / 帧时间遥测 / 剖析器 / 原生内核 JNI 桥）
+- 产物：`jniLibs/arm64-v8a/liblvengine.so`（~355 KB）、`jniLibs/armeabi-v7a/liblvengine.so`（~250 KB），仅依赖 `libc.so / libdl.so`，`-Wl,-z,max-page-size=16384`（16 KB 页对齐）；另有 `rust/lvengine.wasm`（`bash rust/build_wasm.sh` 生成，~70 KB，base64 后内嵌 `index.html`，APK 与网页用同一份）
+- `info()` 的 `native` 字段：`{ kind: jni|wasm, version: 1.3.1, abi, lib: liblvengine.so|lvengine.wasm }`（内核 JSON `info_json` 自报 `kind/lib/abi`）
+- 设置面板「引擎信息」显示 `原生内核：Rust liblvengine.so v1.3.1`（APK）/ `原生内核：Rust lvengine.wasm（内嵌） v1.3.1`（网页）；性能浮层前缀 `Rust核`；`LVEngine.selftest()` 共 12 项，其中 6 项来自原生侧（固定时间步（Rust）/ 动态分辨率（Rust）/ 主循环运行中（Rust）/ 帧时间遥测（Rust）/ 剖析器采样（Rust）/ 原生内核（Rust））
 - 单测：`cd rust/lvengine && cargo test`（29 项：时间 / DRS / pacing / profiler / 场景 / 引擎状态机 / JSON 结构）
 
 引擎设置（已接入设置面板左列「引擎」栏，写入本地存档）：
@@ -67,16 +68,16 @@
 | 项目 | 说明 |
 | --- | --- |
 | 包名 | `com.lambvespers.game` |
-| 版本 | v1.3.0（versionCode 6） |
+| 版本 | v1.3.1（versionCode 7） |
 | 兼容 | Android 7.0+（minSdk 24），targetSdk 34 |
-| 体积 | 约 1.2 MB（内嵌完整游戏 + `liblvengine.so` × 2 ABI） |
+| 体积 | 约 1.3 MB（内嵌完整游戏（含内嵌 wasm 内核）+ `liblvengine.so` × 2 ABI） |
 | 签名 | `android/keystore/lamb-vespers.jks`（alias / storepass / keypass 均为 `lambvespers`） |
 | 权限 | `INTERNET`、`VIBRATE`（页面本身不加载网络资源，`INTERNET` 仅用于原生后台线程静默拉取线上更新） |
 
 原生部分（Java + Rust，零第三方 Java 依赖、Rust 仅 std + `jni` crate，见 [`MainActivity.java`](android/app/src/main/java/com/lambvespers/game/MainActivity.java) / [`LVNativeBridge.java`](android/app/src/main/java/com/lambvespers/game/LVNativeBridge.java) / [`rust/lvengine`](rust/lvengine)）：
 
 - **离线优先 + 后台静默更新**：启动直接 `loadUrl` 内置完整版 `assets/index.html`（或上次校验通过的 `files/update/index.html`），不等待网络、不弹任何提示；原生 daemon 线程每 6 小时最多一次拉取 GitHub Pages 最新页面（连接 12s / 读取 20s），校验（≥200000 字节 / 含 `LVEngine` 与 `</html>` / MD5 与当前生效页不同）通过后写入更新文件，下次启动生效
-- **Rust 原生引擎**：`liblvengine.so`（arm64-v8a + armeabi-v7a）经 `LVNativeBridge` 注入 `window.LVNative`，见上文「Rust 原生内核」
+- **Rust 原生引擎**：`liblvengine.so`（arm64-v8a + armeabi-v7a）经 `LVNativeBridge` 注入 `window.LVNative`，见上文「Rust 原生内核」；若某设备加载不了 `.so`（`ok()` 返回 false），页面自动改用 `assets/index.html` 内嵌的 `lvengine.wasm`（同一份 Rust 内核）继续运行，不会回退到任何 JS 引擎
 - `assets/index.html` 即仓库根目录的 `index.html`
 - 锁定横屏（`sensorLandscape`，正反横屏均可）；沉浸式全屏、刘海/挖孔屏铺满（shortEdges）、屏幕常亮
 - **系统返回键 = ESC**：局内先关面板 / 暂停 / 返回上一级；在最外层菜单时把 App 切到后台而不是杀进程
@@ -89,10 +90,11 @@
 无需 Gradle，只需 JDK 17、Android SDK（build-tools + platform + NDK）与 Rust（stable + `aarch64-linux-android` / `armv7-linux-androideabi` target）：
 
 ```bash
+bash rust/build_wasm.sh               # 构建 lvengine.wasm（rust/lvengine.wasm，内嵌网页版内核用；build.py 打包 index.html 时需要）
 bash rust/build_android.sh            # 交叉编译 Rust 内核 → android/app/src/main/jniLibs/<abi>/liblvengine.so
 cd rust/lvengine && cargo test        # （可选）宿主单测
-cd ../.. && ANDROID_HOME=/path/to/android-sdk VERSION_NAME=1.3.0 VERSION_CODE=6 bash android/tools/build_apk.sh
-# 带 .so 一起打进 APK（lib/<abi>/liblvengine.so，不压缩存储 + zipalign -p 对齐）；没有 jniLibs 也能构建（仅 JS 回退并告警）
+cd ../.. && ANDROID_HOME=/path/to/android-sdk VERSION_NAME=1.3.1 VERSION_CODE=7 bash android/tools/build_apk.sh
+# 带 .so 一起打进 APK（lib/<abi>/liblvengine.so，不压缩存储 + zipalign -p 对齐）
 ```
 
 产物在 `android/build/lamb-vespers-v<版本>.apk`，并自动同步一份到 `apk/` 目录。
@@ -115,6 +117,8 @@ ANDROID_HOME=/path/to/android-sdk bash android/tools/build_apk.sh
 ├── apk/                       # 预构建的 APK 安装包
 ├── rust/
 │   ├── build_android.sh       # Rust 内核交叉编译脚本（NDK clang linker → jniLibs）
+│   ├── build_wasm.sh          # Rust 内核 wasm32 构建脚本（→ rust/lvengine.wasm，内嵌 index.html 当网页版内核）
+│   ├── lvengine.wasm          # 内核的 wasm32 产物（build.py 把它 base64 内嵌到页面 <script id="lvWasm">）
 │   └── lvengine/              # LVEngine Rust 原生内核 crate（time/drs/pacing/profiler/scenes/engine/jni_api/wasm_api + 单测）
 ├── android/                   # 原生 Android 工程
 │   ├── app/src/main/
@@ -133,6 +137,7 @@ ANDROID_HOME=/path/to/android-sdk bash android/tools/build_apk.sh
 
 ## 版本
 
+- **v1.3.1（APK v1.3.1 · versionCode 7）**：**删除引擎的 JS 回退——LVEngine 内核只由 Rust 执行**。`engine.js` 里那套 Time 固定时间步时钟 / DRS 状态机 / pacing 帧时间遥测 / Profiler 采样 / 主循环 `_tickJs` / `drs.feed` / `time._sample` / `profiler.endFrame` 全部删除（文件从 ~49 KB 缩到 ~44 KB，JS 侧只剩渲染、DOM、音频与调用原生内核的薄胶水层）；`ui.js` 里旧的 `requestAnimationFrame(frame)` 兜底循环一并移除。内核载体两种、代码同一份：APK 走 `window.LVNative`（JNI → `liblvengine.so`）；浏览器走 `index.html` 内嵌的 `<script type="application/octet-stream" id="lvWasm">`（`rust/lvengine.wasm` 的 base64，同步实例化、接口与 JNI 桥同名同参）。两者都没有（WebAssembly 被禁用且无原生桥）或内核运行中抛异常 → `LVEngine.available=false` / `core=halted`，不启动引擎、不出帧、不兜底，显示全屏提示层 `#lvEngGate`（「LVENGINE · RUST CORE REQUIRED / 引擎内核未启动」）。Rust 内核 1.3.1：`info_json` 增加 `kind`（jni/wasm）与对应 `lib`，`jni` 依赖改为仅 `target_os = "android"`；`selftest()` 6 项原生检查 + 6 项场景/渲染检查。验证：Rust 宿主单测 29 项；Playwright 专项 `probe_engine4`（真实页面内嵌 wasm 内核：core=rust/nativeKind=wasm、JS 实现均已删除、45/30 帧上限实测 45.5/30.0、渲染钩子注入 24ms 工时 → Rust DRS 降档 ×0.84 + resizeView、恢复后升档 ×0.88、离开章节复位 ×1.0、无原生内核环境 → 提示层 + 0 帧 + loop.start() 无效）全过；JNI 桥路径 `probe_native`（含桥异常 → 停止 + 提示层、`ok()=false` → 自动改用内嵌 wasm 内核）全过；`probe_engine2` / `t33`（60.7 fps）/ `probe65` 回归全过；APK 资产端到端（JNI 桥路径 + 无桥走内嵌 wasm + lvWasm base64 与 `rust/lvengine.wasm` 逐字节一致）+ APK 静态校验（badging 1.3.1/7、lib 双 ABI Stored 且 14 个 JNI 符号、zipalign、assets md5 与 index.html 一致）。
 - **v1.3.0（APK v1.3.0 · versionCode 6）**：**引擎内核改为原生代码（Rust）**——新增 `rust/lvengine` crate（`liblvengine.so`，arm64-v8a + armeabi-v7a）与 `LVNativeBridge` JNI 桥（`window.LVNative`）：固定时间步时钟 / 帧率上限节流 / 动态分辨率 DRS 状态机 / 帧时间遥测 / 剖析器 / 场景上下文全部由 Rust 执行，每帧 1 次 `tick()` 桥调用；JS 侧保留渲染 / DOM 与无原生库时的同款 JS 回退（桌面浏览器照旧），原生调用异常会自动回退 JS 内核。引擎版本 LVEngine v1.3.0：设置面板显示「原生内核：Rust liblvengine.so v1.3.0」，性能浮层前缀 `Rust核`，`selftest()` 增加 6 项原生检查。验证：Rust 宿主单测 29 项 + 用 wasm32 版真内核冒充 `window.LVNative` 的 Playwright 端到端联调（启动 / 场景同步 / DRS 开关 / 30fps 原生节流 / CPU 节流下 Rust DRS 真实降档并 resizeView / 离开场景复位 / 浮层 / 桥异常回退 / 无桥回退）+ JS 回退回归 + APK 静态校验（badging / dex 含桥类与 `addJavascriptInterface` / `lib/` 双 ABI ELF / zipalign / assets md5）。
 - **v1.2.2（APK v1.2.2 · versionCode 5）**：离线优先 + **后台静默更新**：启动仍秒开内置完整版（不等待、不弹任何提示，去掉了 v1.2.0 的 1.3s/1.7s 探测超时与 Toast）；原生后台线程按国内网络给足超时（连接 12s / 读取 20s）拉取 GitHub Pages 最新页面，每 6 小时最多一次，校验（大小 / 含 LVEngine / 结尾闭合 / MD5 与当前生效页比对）通过后写入 files/update/index.html，**下次启动自动生效**（同为 file:// 源，本地存档共用；若覆盖安装的新 APK 内置版更新则自动回到内置版）。
 - **v1.2.1（APK v1.2.1 · versionCode 4）**：Android 壳改为**纯离线内置版**——启动直接加载 assets 内嵌完整游戏（不再探测 GitHub Pages、不联网、不等待、不弹超时提示），清单去掉 INTERNET / ACCESS_NETWORK_STATE 权限，WebView 开启 `blockNetworkLoads`，打开即玩；内置页面与 v1.2.0 相同（LVEngine v1.2.0 + 满帧优化 + 桥下通航 + WebGL 着色器加固）。

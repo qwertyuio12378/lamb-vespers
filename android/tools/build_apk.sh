@@ -105,7 +105,7 @@ if [ -d "$MAIN/jniLibs" ] && [ -n "$(find "$MAIN/jniLibs" -name '*.so' -print -q
   ( cd "$OUT/libstage" && find lib -type f -name '*.so' | zip -q -X -0 "$OUT/base-unsigned.apk" -@ )
   echo "native libs:"; ( cd "$OUT/libstage" && find lib -type f -name '*.so' | sort )
 else
-  echo "WARN: jniLibs 下没有 .so（先跑 bash rust/build_android.sh），本次 APK 将只带 JS 引擎回退" >&2
+  echo "WARN: jniLibs 下没有 .so（先跑 bash rust/build_android.sh），本次 APK 不含 liblvengine.so（页面仍可用内嵌 lvengine.wasm 的同一份 Rust 内核运行）" >&2
 fi
 "$BT/zipalign" -f -p 4 "$OUT/base-unsigned.apk" "$OUT/aligned.apk"
 APK_NAME="lamb-vespers-v${VERSION_NAME}.apk"

@@ -3,14 +3,14 @@ package com.lambvespers.game;
 import android.webkit.JavascriptInterface;
 
 /**
- * LVEngine Rust 原生内核的 JS 桥（v1.3.0）
+ * LVEngine Rust 原生内核的 JS 桥（v1.3.1）
  *
  * 链路：WebView JS（window.LVNative） → 本类 @JavascriptInterface 方法 → JNI（liblvengine.so，Rust 实现）
  *
  * · 每帧只做 1 次桥调用：tick(now, fpsCap, prevU, prevR, prevP) → 返回紧凑 JSON
  *   （固定时间步时钟 / 帧率上限节流 / 动态分辨率 DRS 状态机 / 帧时间遥测 / 剖析器都在 Rust 里跑）
  * · 其余（drsStats / pacing / profiler / overlay / selftest / info）只在面板、调试或自检时按需调用
- * · liblvengine.so 加载失败（缺对应 ABI 等）时 ok() 返回 false，网页自动回退到 JS 版引擎，不影响游玩
+ * · liblvengine.so 加载失败（缺对应 ABI 等）时 ok() 返回 false，页面自动改用内嵌的 lvengine.wasm（同一份 Rust 内核）继续运行（引擎内核没有 JS 实现）
  */
 public final class LVNativeBridge {
 
