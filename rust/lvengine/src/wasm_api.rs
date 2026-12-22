@@ -4,7 +4,8 @@
 //!   lv_out_ptr() / lv_out_len()          读取上一次字符串结果（UTF-8）
 //! op: 0 init / 1 resync(now) / 2 setRunning(r) / 3 setScene(id, playing) / 4 setDrs(en) / 5 drsReset
 //!     6 tick(now, fpsCap, u, r, p) / 7 drsStats / 8 pacing / 9 profiler / 10 overlay / 11 selftest / 12 info / 13 version
-//!     14 rngSeed(seed) / 15 rngNext -> i32 = floor(u*2^31) / 16 rngStats
+//!     14 rngSeed(seed) / 15 rngNext -> i32 = floor(u*2^31) / 16 rngStats / 17 queryStats
+//!   碰撞查询（v1.3.8）走独立导出：lv_col_begin/lv_col_box/lv_col_circle/lv_col_end、lv_query_clear、lv_query_ray、lv_hit_t/nx/ny/id
 
 use crate::engine::Engine;
 use crate::VERSION;
@@ -127,6 +128,10 @@ pub extern "C" fn lv_call(op: i32, a: f64, b: f64, c: f64, d: f64, e: f64) -> i3
             let s = with_engine(String::from("{}"), |en| en.rng_stats_json());
             set_out(s)
         }
+        17 => {
+            let s = with_engine(String::from("{}"), |en| en.query_stats_json());
+            set_out(s)
+        }
         _ => 0,
     }
 }
@@ -189,4 +194,68 @@ pub extern "C" fn lv_crc_end() -> i32 {
             None => 0,
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// 碰撞查询（v1.3.8）：静态碰撞体世界登记 + 精确线段 / 射线查询
+//   lv_col_begin(cell, maxPad, w, h)                     开始登记（重置注册表与均匀网格）
+//   lv_col_box(kind, id, x0, y0, x1, y1) -> i32          登记矩形（kind 0=墙 / 1=矩形道具）
+//   lv_col_circle(id, cx, cy, r) -> i32                  登记圆（kind 2）
+//   lv_col_end() -> i32                                  结束登记，返回碰撞体数量
+//   lv_query_clear(x0, y0, x1, y1, pad, flags) -> i32    线段通道：1 畅通 / 0 被阻挡（flags bit0=跳墙）
+//   lv_query_ray(x0, y0, dx, dy, range, flags) -> i32    射线：1 命中 / 0 未命中（结果存 last_hit）
+//   lv_hit_t()/lv_hit_nx()/lv_hit_ny()/lv_hit_id()       最近一次射线命中的距离 / 法线 / id
+// ---------------------------------------------------------------------------------------------
+
+#[no_mangle]
+pub extern "C" fn lv_col_begin(cell: f64, max_pad: f64, w: f64, h: f64) -> i32 {
+    with_engine(0, |en| {
+        en.col_begin(cell, max_pad, w, h);
+        1
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn lv_col_box(kind: i32, id: i32, x0: f64, y0: f64, x1: f64, y1: f64) -> i32 {
+    with_engine(0, |en| en.col_add_box(kind as u8, id, x0, y0, x1, y1))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_col_circle(id: i32, cx: f64, cy: f64, r: f64) -> i32 {
+    with_engine(0, |en| en.col_add_circle(id, cx, cy, r))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_col_end() -> i32 {
+    with_engine(0, |en| en.col_end())
+}
+
+#[no_mangle]
+pub extern "C" fn lv_query_clear(x0: f64, y0: f64, x1: f64, y1: f64, pad: f64, flags: i32) -> i32 {
+    with_engine(0, |en| if en.query_clear(x0, y0, x1, y1, pad, flags) { 1 } else { 0 })
+}
+
+#[no_mangle]
+pub extern "C" fn lv_query_ray(x0: f64, y0: f64, dx: f64, dy: f64, range: f64, flags: i32) -> i32 {
+    with_engine(0, |en| if en.query_ray(x0, y0, dx, dy, range, flags) { 1 } else { 0 })
+}
+
+#[no_mangle]
+pub extern "C" fn lv_hit_t() -> f64 {
+    with_engine(0.0, |en| en.hit_t())
+}
+
+#[no_mangle]
+pub extern "C" fn lv_hit_nx() -> f64 {
+    with_engine(0.0, |en| en.hit_nx())
+}
+
+#[no_mangle]
+pub extern "C" fn lv_hit_ny() -> f64 {
+    with_engine(0.0, |en| en.hit_ny())
+}
+
+#[no_mangle]
+pub extern "C" fn lv_hit_id() -> i32 {
+    with_engine(-1, |en| en.hit_id())
 }

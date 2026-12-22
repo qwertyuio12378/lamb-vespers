@@ -209,3 +209,122 @@ pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeCrc32<'loc
         Err(_) => 0,
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// 碰撞查询（v1.3.8）：静态碰撞体世界登记 + 精确线段 / 射线查询（见 query.rs）
+// ---------------------------------------------------------------------------------------------
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeColBegin<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    cell: jdouble,
+    max_pad: jdouble,
+    w: jdouble,
+    h: jdouble,
+) {
+    with_engine((), |e| e.col_begin(cell, max_pad, w, h));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeColAddBox<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    kind: jint,
+    id: jint,
+    x0: jdouble,
+    y0: jdouble,
+    x1: jdouble,
+    y1: jdouble,
+) -> jint {
+    with_engine(0, |e| e.col_add_box(kind as u8, id as i32, x0, y0, x1, y1) as jint)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeColAddCircle<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    id: jint,
+    cx: jdouble,
+    cy: jdouble,
+    r: jdouble,
+) -> jint {
+    with_engine(0, |e| e.col_add_circle(id as i32, cx, cy, r) as jint)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeColEnd<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jint {
+    with_engine(0, |e| e.col_end() as jint)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeQueryClear<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    x0: jdouble,
+    y0: jdouble,
+    x1: jdouble,
+    y1: jdouble,
+    pad: jdouble,
+    flags: jint,
+) -> jint {
+    with_engine(0, |e| if e.query_clear(x0, y0, x1, y1, pad, flags as i32) { 1 } else { 0 })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeQueryRay<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    x0: jdouble,
+    y0: jdouble,
+    dx: jdouble,
+    dy: jdouble,
+    range: jdouble,
+    flags: jint,
+) -> jint {
+    with_engine(0, |e| if e.query_ray(x0, y0, dx, dy, range, flags as i32) { 1 } else { 0 })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeHitT<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jdouble {
+    with_engine(0.0, |e| e.hit_t() as jdouble)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeHitNx<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jdouble {
+    with_engine(0.0, |e| e.hit_nx() as jdouble)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeHitNy<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jdouble {
+    with_engine(0.0, |e| e.hit_ny() as jdouble)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeHitId<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jint {
+    with_engine(-1, |e| e.hit_id() as jint)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeQueryStats<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jstring {
+    let s = with_engine(String::from("{}"), |e| e.query_stats_json());
+    to_jstring(&mut env, s)
+}

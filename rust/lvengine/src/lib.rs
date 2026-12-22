@@ -7,6 +7,7 @@
 //!   · profiler  分阶段工时移动平均（update / render / present / total）
 //!   · rng       确定性随机源（SplitMix64）
 //!   · hash      内容校验 CRC32（存档信封校验和）
+//!   · query     碰撞查询（静态碰撞体均匀网格 + 精确线段/射线测试）
 //!   · scenes    场景表（gameplay 生效条件）
 //!   · engine    组装 + 每帧 tick 状态机 + JSON 诊断输出
 //!
@@ -19,6 +20,7 @@ pub mod engine;
 pub mod hash;
 pub mod pacing;
 pub mod profiler;
+pub mod query;
 pub mod rng;
 pub mod scenes;
 pub mod time;
@@ -29,12 +31,12 @@ mod jni_api;
 #[cfg(target_arch = "wasm32")]
 mod wasm_api;
 
-pub const VERSION: &str = "1.3.7";
+pub const VERSION: &str = "1.3.8";
 pub const NAME: &str = "LVEngine";
 
 /// 版本号编码（major*10000 + minor*100 + patch），供宿主 / 联调查询。
 pub fn version_code() -> i32 {
-    1 * 10000 + 3 * 100 + 7
+    1 * 10000 + 3 * 100 + 8
 }
 
 #[cfg(test)]
@@ -43,7 +45,7 @@ mod tests {
 
     #[test]
     fn version_constants() {
-        assert_eq!(VERSION, "1.3.7");
-        assert_eq!(version_code(), 10307);
+        assert_eq!(VERSION, "1.3.8");
+        assert_eq!(version_code(), 10308);
     }
 }

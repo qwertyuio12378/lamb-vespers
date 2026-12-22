@@ -5,6 +5,7 @@ use crate::drs::Drs;
 use crate::hash::{crc32, hex8};
 use crate::pacing::Pacing;
 use crate::profiler::Profiler;
+use crate::query::{QueryWorld, KIND_CIRCLE, KIND_RECT, KIND_WALL};
 use crate::rng::Rng;
 use crate::scenes::{SceneId, SCENE_COUNT};
 use crate::time::Time;
@@ -37,6 +38,7 @@ pub struct Engine {
     pub pacing: Pacing,
     pub profiler: Profiler,
     pub rng: Rng,
+    pub query: QueryWorld,
     pub scene: SceneId,
     pub playing: bool,
     pub running: bool,
@@ -104,6 +106,7 @@ impl Engine {
             pacing: Pacing::new(),
             profiler: Profiler::new(),
             rng: Rng::new(),
+            query: QueryWorld::new(),
             scene: SceneId::Boot,
             playing: false,
             running: false,
@@ -169,6 +172,67 @@ impl Engine {
     /// 内容校验和：UTF-8 字节的 CRC32（对应 JS storage.checksum / hash32）
     pub fn hash32(&self, s: &str) -> u32 {
         crc32(s.as_bytes())
+    }
+
+    /// —— 碰撞查询（v1.3.8，对应 JS LVEngine.query）——
+    /// 开始登记静态碰撞体世界（切图重建碰撞网格时由 JS 调用一次）
+    pub fn col_begin(&mut self, cell: f64, max_pad: f64, w: f64, h: f64) {
+        self.query.begin(cell, max_pad, w, h);
+    }
+
+    /// 登记墙（kind 0）/ 矩形道具（kind 1）：返回 1 成功 / 0 被拒（超容量或非有限坐标）
+    pub fn col_add_box(&mut self, kind: u8, id: i32, x0: f64, y0: f64, x1: f64, y1: f64) -> i32 {
+        let k = if kind == KIND_WALL { KIND_WALL } else { KIND_RECT };
+        if self.query.add_rect(k, id, x0, y0, x1, y1) {
+            1
+        } else {
+            0
+        }
+    }
+
+    /// 登记圆形道具（kind 2）：返回 1 成功 / 0 被拒
+    pub fn col_add_circle(&mut self, id: i32, cx: f64, cy: f64, r: f64) -> i32 {
+        if self.query.add_circle(KIND_CIRCLE, id, cx, cy, r) {
+            1
+        } else {
+            0
+        }
+    }
+
+    /// 结束登记（构建去重戳表、置就绪）；返回碰撞体数量（>0 即就绪）
+    pub fn col_end(&mut self) -> i32 {
+        self.query.end()
+    }
+
+    /// 线段通道是否畅通（true = 无阻挡）；flags bit0 = 跳墙
+    pub fn query_clear(&mut self, x0: f64, y0: f64, x1: f64, y1: f64, pad: f64, flags: i32) -> bool {
+        !self.query.segment_blocked(x0, y0, x1, y1, pad, flags)
+    }
+
+    /// 射线最近命中：true = 命中（结果写入 last_hit，可用 hit_* 读取）；flags bit0 = 跳墙
+    pub fn query_ray(&mut self, x0: f64, y0: f64, dx: f64, dy: f64, range: f64, flags: i32) -> bool {
+        self.query.raycast(x0, y0, dx, dy, range, flags)
+    }
+
+    pub fn hit_t(&self) -> f64 {
+        self.query.last_hit().t
+    }
+    pub fn hit_nx(&self) -> f64 {
+        self.query.last_hit().nx
+    }
+    pub fn hit_ny(&self) -> f64 {
+        self.query.last_hit().ny
+    }
+    pub fn hit_id(&self) -> i32 {
+        self.query.last_hit().id
+    }
+    pub fn hit_kind(&self) -> i32 {
+        self.query.last_hit().kind as i32
+    }
+
+    /// 碰撞查询诊断 JSON（对应 JS query.stats）
+    pub fn query_stats_json(&self) -> String {
+        self.query.stats_json()
     }
 
     pub fn active(&self) -> bool {
@@ -313,7 +377,7 @@ impl Engine {
         let p = self.pacing.stats();
         let a = &self.profiler.avg;
         format!(
-            "{{\"fps\":{},\"low1\":{},\"total\":{},\"u\":{},\"r\":{},\"p\":{},\"steps\":{},\"samples\":{},\"drs\":{},\"enabled\":{}}}",
+            "{{\"fps\":{},\"low1\":{},\"total\":{},\"u\":{},\"r\":{},\"p\":{},\"steps\":{},\"samples\":{},\"drs\":{},\"enabled\":{},\"segs\":{},\"rays\":{}}}",
             jnum(round_to(self.time.fps, 1)),
             jnum(p.low1_fps),
             jnum(round_to(a.total, 1)),
@@ -323,7 +387,9 @@ impl Engine {
             self.profiler.last.steps,
             self.profiler.samples,
             jnum(self.drs.scale),
-            if self.drs.enabled { 1 } else { 0 }
+            if self.drs.enabled { 1 } else { 0 },
+            self.query.segs,
+            self.query.rays
         )
     }
 
@@ -332,7 +398,7 @@ impl Engine {
         // 载体内核形态：APK = JNI + liblvengine.so；浏览器 = 内嵌 lvengine.wasm（同一份 Rust 代码的 wasm32 构建）
         let (kind, lib) = if cfg!(target_arch = "wasm32") { ("wasm", "lvengine.wasm") } else { ("jni", "liblvengine.so") };
         format!(
-            "{{\"version\":{},\"lib\":{},\"kind\":{},\"abi\":{},\"core\":\"rust\",\"fps\":{},\"frame\":{},\"samples\":{},\"avgMs\":{{\"update\":{},\"render\":{},\"present\":{},\"total\":{}}},\"lastSteps\":{},\"drs\":{},\"pacing\":{},\"fixedStepMs\":{},\"maxSteps\":{},\"running\":{},\"scene\":{},\"sceneLabel\":{},\"playing\":{},\"active\":{},\"points\":{},\"rng\":{}}}",
+            "{{\"version\":{},\"lib\":{},\"kind\":{},\"abi\":{},\"core\":\"rust\",\"fps\":{},\"frame\":{},\"samples\":{},\"avgMs\":{{\"update\":{},\"render\":{},\"present\":{},\"total\":{}}},\"lastSteps\":{},\"drs\":{},\"pacing\":{},\"fixedStepMs\":{},\"maxSteps\":{},\"running\":{},\"scene\":{},\"sceneLabel\":{},\"playing\":{},\"active\":{},\"points\":{},\"rng\":{},\"query\":{}}}",
             jstr(VERSION),
             jstr(lib),
             jstr(kind),
@@ -355,7 +421,8 @@ impl Engine {
             jbool(self.playing),
             jbool(self.active()),
             SCENE_COUNT,
-            self.rng_stats_json()
+            self.rng_stats_json(),
+            self.query_stats_json()
         )
     }
 
@@ -440,6 +507,26 @@ impl Engine {
             String::from("内容校验（Rust）"),
             v1 == 0xCBF4_3926 && v2 == 0xE8B7_BE43 && crc32(b"") == 0,
             format!("CRC32 标准向量 123456789 → {} · a → {} · 空串 → 0", hex8(v1), hex8(v2)),
+        ));
+
+        // 碰撞查询（v1.3.8）：世界已装载时核对注册表/网格一致性并做一次只读探测（不改状态）
+        let qs = self.query.stats();
+        let q_ok = if self.query.ready {
+            qs.colliders > 0 && qs.cols > 0 && qs.rows > 0 && qs.cells > 0 && qs.non_empty > 0 && qs.entries > 0
+        } else {
+            qs.colliders == 0
+        };
+        items.push((
+            String::from("碰撞查询（Rust）"),
+            q_ok,
+            if self.query.ready {
+                format!(
+                    "碰撞体 {}（墙 {} / 矩形 {} / 圆 {}）· 网格 {}×{} 格（{}px）· 登记 {} 槽 · 已查 段{} / 射线{} · 阻挡{} / 命中{}",
+                    qs.colliders, qs.walls, qs.rects, qs.circles, qs.cols, qs.rows, qs.cell, qs.entries, qs.segs, qs.rays, qs.blocked, qs.hits
+                )
+            } else {
+                String::from("尚未装载（当前无活动地图）· 精确射线 / 通道测试待命")
+            },
         ));
 
         let mut out = String::from("[");
@@ -616,6 +703,57 @@ mod tests {
         }
         let s = e.selftest_json();
         assert!(!s.contains("\"ok\":false"), "selfest 应全部通过: {}", s);
-        assert_eq!(s.matches("\"ok\":true").count(), 7);
+        assert_eq!(s.matches("\"ok\":true").count(), 8);
+    }
+
+    #[test]
+    fn query_world_through_engine() {
+        let mut e = Engine::new();
+        // 未装载时 selftest 也带碰撞查询项（待命状态）
+        let st0 = e.selftest_json();
+        assert!(st0.contains("碰撞查询（Rust）") && st0.contains("尚未装载"), "{}", st0);
+        // 登记 1 墙 + 1 矩形 + 1 圆
+        e.col_begin(160.0, 40.0, 1000.0, 600.0);
+        assert_eq!(e.col_add_box(0, 0, 300.0, 200.0, 340.0, 280.0), 1);
+        assert_eq!(e.col_add_box(1, 1, 500.0, 300.0, 560.0, 360.0), 1);
+        assert_eq!(e.col_add_circle(2, 150.0, 150.0, 30.0), 1);
+        assert_eq!(e.col_end(), 3);
+        assert!(e.query.ready);
+        // 通道：穿墙被阻 / 墙上方畅通 / skipWalls 放行
+        assert!(!e.query_clear(100.0, 240.0, 420.0, 240.0, 0.0, 0));
+        assert!(e.query_clear(100.0, 100.0, 420.0, 100.0, 0.0, 0));
+        assert!(e.query_clear(100.0, 240.0, 420.0, 240.0, 0.0, 1));
+        assert!(!e.query_clear(450.0, 330.0, 600.0, 330.0, 0.0, 1));
+        // 射线：从 (0,240) 向右 → 墙左面 t=300，法线 (-1,0)，id 0
+        assert!(e.query_ray(0.0, 240.0, 1.0, 0.0, 900.0, 0));
+        assert!((e.hit_t() - 300.0).abs() < 1e-9, "t={}", e.hit_t());
+        assert!((e.hit_nx() + 1.0).abs() < 1e-9 && e.hit_ny().abs() < 1e-9);
+        assert_eq!(e.hit_id(), 0);
+        assert_eq!(e.hit_kind(), 0);
+        // 从 (0,150) 向右 → 先命中圆 (t = 120)，id 2 kind 2
+        assert!(e.query_ray(0.0, 150.0, 1.0, 0.0, 900.0, 0));
+        assert!((e.hit_t() - 120.0).abs() < 1e-9, "t={}", e.hit_t());
+        assert_eq!((e.hit_id(), e.hit_kind()), (2, 2));
+        // skipWalls：从 (0,240) 向右跳过墙 → 无其它碰撞体 → 未命中
+        assert!(!e.query_ray(0.0, 240.0, 1.0, 0.0, 900.0, 1));
+        // info / overlay / stats JSON 含 query 字段
+        let inf = e.info_json();
+        assert!(inf.contains("\"query\":{\"ready\":true,\"colliders\":3"), "{}", inf);
+        assert!(inf.contains("\"walls\":1,\"rects\":1,\"circles\":1"));
+        let ov = e.overlay_json();
+        assert!(ov.contains("\"segs\":4,\"rays\":3"), "{}", ov);
+        let qs = e.query_stats_json();
+        assert!(qs.contains("\"blocked\":2") && qs.contains("\"hits\":2"), "{}", qs);
+        // 装载后 selftest 项通过且 detail 给出网格信息（先跑一帧让「主循环运行中」项成立）
+        e.set_running(true);
+        e.resync(0.0);
+        e.tick(16.7, 0, 1.0, 1.0, 1.0);
+        let st = e.selftest_json();
+        assert!(!st.contains("\"ok\":false"), "{}", st);
+        assert!(st.contains("碰撞体 3（墙 1 / 矩形 1 / 圆 1）"), "{}", st);
+        // init() 重置引擎时一并清空查询世界
+        e.init();
+        assert!(!e.query.ready && e.query.colliders.is_empty());
+        assert!(e.query_clear(100.0, 240.0, 420.0, 240.0, 0.0, 0), "未装载时 clear 视为畅通");
     }
 }
