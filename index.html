@@ -2009,7 +2009,7 @@ const LVEngine = (function () {
         'uniform sampler2D uTex; uniform vec2 uRes; uniform float uTime; uniform float uDpr;',
         'uniform float uFx; uniform float uAberr; uniform float uHurt; uniform float uAcid;',
         'float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }',
-        'float lineAA(float x, float c, float w){ return smoothstep(w, 0.0, abs(x - c)); }',
+        'float lineAA(float x, float c, float w){ return 1.0 - smoothstep(0.0, w, abs(x - c)); }',
         'void main(){',
         '  vec2 uv = vUv;',
         '  vec2 q = vec2(vUv.x, 1.0 - vUv.y);',                       // 左上原点
@@ -2019,11 +2019,12 @@ const LVEngine = (function () {
         '  if (uFx > 0.001) {',
         // 扫描线：每 3 CSS px 一条 1px 暗线
         '    float slPx = (uRes.y - gl_FragCoord.y) / max(uDpr, 0.5);',
-        '    float sl = smoothstep(1.2, 0.3, mod(slPx, 3.0));',
+        '    float sl = 1.0 - smoothstep(0.3, 1.2, mod(slPx, 3.0));',
         '    col *= 1.0 - uFx * 0.15 * sl;',
         // 滚动亮带（9s 一循环，自上而下）
         '    float ry = fract(uTime * 0.111);',
-        '    float band = exp(-pow((q.y - ry) / 0.075, 2.0));',
+        '    float bd = (q.y - ry) / 0.075;',
+        '    float band = exp(-bd * bd);',
         '    col += vec3(0.92, 0.89, 0.80) * band * 0.042 * uFx;',
         // 胶片颗粒（静态细粒 + 动态粗粒；无混合模式，直接微扰亮度）
         '    float n1 = hash(gl_FragCoord.xy);',
