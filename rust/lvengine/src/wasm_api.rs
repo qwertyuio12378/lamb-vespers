@@ -130,3 +130,63 @@ pub extern "C" fn lv_call(op: i32, a: f64, b: f64, c: f64, d: f64, e: f64) -> i3
         _ => 0,
     }
 }
+// ---------------------------------------------------------------------------------------------
+// JS → Rust 字节输入 + 分段 CRC32（v1.3.7 存档校验）：
+//   lv_in_ptr() / lv_in_cap()   引擎内 64 KiB 输入缓冲区地址与容量（JS 用 Uint8Array 写入 UTF-8 字节）
+//   lv_crc_begin()              重置累计器
+//   lv_crc_update(len)          把缓冲区前 len 字节喂入累计器，返回实际消费字节数
+//   lv_crc_end()                返回 CRC32（按 i32 位模式，JS 侧 >>> 0 还原为 u32）
+// ---------------------------------------------------------------------------------------------
+
+const INBUF_CAP: usize = 65536;
+static mut INBUF: [u8; INBUF_CAP] = [0u8; INBUF_CAP];
+static mut CRC_ACC: Option<crate::hash::Crc32Acc> = None;
+
+#[no_mangle]
+pub extern "C" fn lv_in_ptr() -> *mut u8 {
+    std::ptr::addr_of_mut!(INBUF) as *mut u8
+}
+
+#[no_mangle]
+pub extern "C" fn lv_in_cap() -> i32 {
+    INBUF_CAP as i32
+}
+
+#[no_mangle]
+pub extern "C" fn lv_crc_begin() {
+    unsafe {
+        CRC_ACC = Some(crate::hash::Crc32Acc::new());
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn lv_crc_update(len: i32) -> i32 {
+    let n = if len <= 0 {
+        0
+    } else if len as usize > INBUF_CAP {
+        INBUF_CAP
+    } else {
+        len as usize
+    };
+    unsafe {
+        let p = std::ptr::addr_of!(INBUF) as *const u8;
+        let bytes = std::slice::from_raw_parts(p, n);
+        let mut acc = match CRC_ACC {
+            Some(a) => a,
+            None => crate::hash::Crc32Acc::new(),
+        };
+        acc.update(bytes);
+        CRC_ACC = Some(acc);
+    }
+    n as i32
+}
+
+#[no_mangle]
+pub extern "C" fn lv_crc_end() -> i32 {
+    unsafe {
+        match CRC_ACC {
+            Some(a) => a.finish() as i32,
+            None => 0,
+        }
+    }
+}

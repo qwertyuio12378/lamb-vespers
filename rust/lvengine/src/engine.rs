@@ -2,6 +2,7 @@
 //! 与 WebView 逐帧对接的引擎对象；所有统计/诊断以 JSON 字符串吐出（JNI / WASM 共用）。
 
 use crate::drs::Drs;
+use crate::hash::{crc32, hex8};
 use crate::pacing::Pacing;
 use crate::profiler::Profiler;
 use crate::rng::Rng;
@@ -163,6 +164,11 @@ impl Engine {
     /// 随机源诊断 JSON（对应 JS rngStats）
     pub fn rng_stats_json(&self) -> String {
         self.rng.stats_json()
+    }
+
+    /// 内容校验和：UTF-8 字节的 CRC32（对应 JS storage.checksum / hash32）
+    pub fn hash32(&self, s: &str) -> u32 {
+        crc32(s.as_bytes())
     }
 
     pub fn active(&self) -> bool {
@@ -427,6 +433,15 @@ impl Engine {
             ),
         ));
 
+        // 内容校验：用标准向量自证 CRC32 实现正确（"123456789" → cbf43926，"a" → e8b7be43）
+        let v1 = crc32(b"123456789");
+        let v2 = crc32(b"a");
+        items.push((
+            String::from("内容校验（Rust）"),
+            v1 == 0xCBF4_3926 && v2 == 0xE8B7_BE43 && crc32(b"") == 0,
+            format!("CRC32 标准向量 123456789 → {} · a → {} · 空串 → 0", hex8(v1), hex8(v2)),
+        ));
+
         let mut out = String::from("[");
         for (i, (name, ok, detail)) in items.iter().enumerate() {
             if i > 0 {
@@ -563,6 +578,16 @@ mod tests {
     }
 
     #[test]
+    fn hash32_matches_crc32_reference() {
+        let e = Engine::new();
+        assert_eq!(e.hash32("123456789"), 0xCBF4_3926);
+        assert_eq!(e.hash32(""), 0);
+        assert_ne!(e.hash32("血羔晚祷"), e.hash32("血羔晚祷 "));
+        let st = e.selftest_json();
+        assert!(st.contains("内容校验（Rust）"), "{}", st);
+    }
+
+    #[test]
     fn rng_seed_is_reproducible_through_engine() {
         let mut a = Engine::new();
         let mut b = Engine::new();
@@ -591,6 +616,6 @@ mod tests {
         }
         let s = e.selftest_json();
         assert!(!s.contains("\"ok\":false"), "selfest 应全部通过: {}", s);
-        assert_eq!(s.matches("\"ok\":true").count(), 6);
+        assert_eq!(s.matches("\"ok\":true").count(), 7);
     }
 }

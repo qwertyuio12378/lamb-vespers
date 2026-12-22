@@ -5,6 +5,8 @@
 //!   · drs       动态分辨率缩放状态机（三判据 / 冷却 / 迟滞回退）
 //!   · pacing    帧时间遥测（180 帧环形缓冲：avg / p95 / p99 / 1% low / hitch）
 //!   · profiler  分阶段工时移动平均（update / render / present / total）
+//!   · rng       确定性随机源（SplitMix64）
+//!   · hash      内容校验 CRC32（存档信封校验和）
 //!   · scenes    场景表（gameplay 生效条件）
 //!   · engine    组装 + 每帧 tick 状态机 + JSON 诊断输出
 //!
@@ -14,6 +16,7 @@
 
 pub mod drs;
 pub mod engine;
+pub mod hash;
 pub mod pacing;
 pub mod profiler;
 pub mod rng;
@@ -26,12 +29,12 @@ mod jni_api;
 #[cfg(target_arch = "wasm32")]
 mod wasm_api;
 
-pub const VERSION: &str = "1.3.6";
+pub const VERSION: &str = "1.3.7";
 pub const NAME: &str = "LVEngine";
 
 /// 版本号编码（major*10000 + minor*100 + patch），供宿主 / 联调查询。
 pub fn version_code() -> i32 {
-    1 * 10000 + 3 * 100 + 6
+    1 * 10000 + 3 * 100 + 7
 }
 
 #[cfg(test)]
@@ -40,7 +43,7 @@ mod tests {
 
     #[test]
     fn version_constants() {
-        assert_eq!(VERSION, "1.3.6");
-        assert_eq!(version_code(), 10306);
+        assert_eq!(VERSION, "1.3.7");
+        assert_eq!(version_code(), 10307);
     }
 }

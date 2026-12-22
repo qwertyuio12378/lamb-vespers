@@ -194,3 +194,18 @@ pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeRngStats<'
     let s = with_engine(String::from("{}"), |e| e.rng_stats_json());
     to_jstring(&mut env, s)
 }
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeCrc32<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    text: jni::objects::JString<'local>,
+) -> jint {
+    match env.get_string(&text) {
+        Ok(js) => {
+            let s: String = js.into();
+            with_engine(0, |e| e.hash32(&s) as jint)
+        }
+        Err(_) => 0,
+    }
+}
