@@ -3,7 +3,7 @@ package com.lambvespers.game;
 import android.webkit.JavascriptInterface;
 
 /**
- * LVEngine Rust 原生内核的 JS 桥（v1.3.2）
+ * LVEngine Rust 原生内核的 JS 桥（v1.3.3）
  *
  * 链路：WebView JS（window.LVNative） → 本类 @JavascriptInterface 方法 → JNI（liblvengine.so，Rust 实现）
  *
