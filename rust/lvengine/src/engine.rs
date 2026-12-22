@@ -4,6 +4,7 @@
 use crate::drs::Drs;
 use crate::pacing::Pacing;
 use crate::profiler::Profiler;
+use crate::rng::Rng;
 use crate::scenes::{SceneId, SCENE_COUNT};
 use crate::time::Time;
 use crate::VERSION;
@@ -34,6 +35,7 @@ pub struct Engine {
     pub drs: Drs,
     pub pacing: Pacing,
     pub profiler: Profiler,
+    pub rng: Rng,
     pub scene: SceneId,
     pub playing: bool,
     pub running: bool,
@@ -100,6 +102,7 @@ impl Engine {
             drs: Drs::new(),
             pacing: Pacing::new(),
             profiler: Profiler::new(),
+            rng: Rng::new(),
             scene: SceneId::Boot,
             playing: false,
             running: false,
@@ -145,6 +148,21 @@ impl Engine {
 
     pub fn drs_reset(&mut self) -> bool {
         self.drs.reset()
+    }
+
+    /// 播种引擎随机源（对应 JS rng.seed）
+    pub fn rng_seed(&mut self, s: f64) {
+        self.rng.seed_with(s);
+    }
+
+    /// 取下一个 [0,1) 随机数（对应 JS rng.next）
+    pub fn rng_next(&mut self) -> f64 {
+        self.rng.next_f64()
+    }
+
+    /// 随机源诊断 JSON（对应 JS rngStats）
+    pub fn rng_stats_json(&self) -> String {
+        self.rng.stats_json()
     }
 
     pub fn active(&self) -> bool {
@@ -308,7 +326,7 @@ impl Engine {
         // 载体内核形态：APK = JNI + liblvengine.so；浏览器 = 内嵌 lvengine.wasm（同一份 Rust 代码的 wasm32 构建）
         let (kind, lib) = if cfg!(target_arch = "wasm32") { ("wasm", "lvengine.wasm") } else { ("jni", "liblvengine.so") };
         format!(
-            "{{\"version\":{},\"lib\":{},\"kind\":{},\"abi\":{},\"core\":\"rust\",\"fps\":{},\"frame\":{},\"samples\":{},\"avgMs\":{{\"update\":{},\"render\":{},\"present\":{},\"total\":{}}},\"lastSteps\":{},\"drs\":{},\"pacing\":{},\"fixedStepMs\":{},\"maxSteps\":{},\"running\":{},\"scene\":{},\"sceneLabel\":{},\"playing\":{},\"active\":{},\"points\":{}}}",
+            "{{\"version\":{},\"lib\":{},\"kind\":{},\"abi\":{},\"core\":\"rust\",\"fps\":{},\"frame\":{},\"samples\":{},\"avgMs\":{{\"update\":{},\"render\":{},\"present\":{},\"total\":{}}},\"lastSteps\":{},\"drs\":{},\"pacing\":{},\"fixedStepMs\":{},\"maxSteps\":{},\"running\":{},\"scene\":{},\"sceneLabel\":{},\"playing\":{},\"active\":{},\"points\":{},\"rng\":{}}}",
             jstr(VERSION),
             jstr(lib),
             jstr(kind),
@@ -330,7 +348,8 @@ impl Engine {
             jstr(self.scene.label()),
             jbool(self.playing),
             jbool(self.active()),
-            SCENE_COUNT
+            SCENE_COUNT,
+            self.rng_stats_json()
         )
     }
 
@@ -391,6 +410,20 @@ impl Engine {
                 self.profiler.samples,
                 self.profiler.avg.total,
                 self.profiler.last.steps
+            ),
+        ));
+
+        // 随机源用副本做一次真实抽样（不改引擎状态）：值须有限且落在 [0,1)，且副本计数 +1
+        let mut rr = self.rng;
+        let rv = rr.next_f64();
+        items.push((
+            String::from("随机数发生器（Rust）"),
+            rv.is_finite() && (0.0..1.0).contains(&rv) && rr.draws() == self.rng.draws() + 1,
+            format!(
+                "SplitMix64 · 种子 {} · 已抽 {} 次 · 实测 {:.4}",
+                self.rng.seed_value(),
+                self.rng.draws(),
+                rv
             ),
         ));
 
@@ -530,6 +563,24 @@ mod tests {
     }
 
     #[test]
+    fn rng_seed_is_reproducible_through_engine() {
+        let mut a = Engine::new();
+        let mut b = Engine::new();
+        a.rng_seed(99.0);
+        b.rng_seed(99.0);
+        for _ in 0..8 {
+            assert_eq!(a.rng_next(), b.rng_next());
+        }
+        assert!(a.rng_stats_json().contains("\"draws\":8"), "{}", a.rng_stats_json());
+        assert!(a.info_json().contains("\"rng\":{"));
+        // selftest 不应改动真实随机源计数
+        let before = a.rng.draws();
+        let st = a.selftest_json();
+        assert!(st.contains("随机数发生器（Rust）"), "{}", st);
+        assert_eq!(a.rng.draws(), before);
+    }
+
+    #[test]
     fn selftest_all_ok_after_normal_use() {
         let mut e = Engine::new();
         e.set_scene(2, true);
@@ -540,6 +591,6 @@ mod tests {
         }
         let s = e.selftest_json();
         assert!(!s.contains("\"ok\":false"), "selfest 应全部通过: {}", s);
-        assert_eq!(s.matches("\"ok\":true").count(), 5);
+        assert_eq!(s.matches("\"ok\":true").count(), 6);
     }
 }

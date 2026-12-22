@@ -4,6 +4,7 @@
 //!   lv_out_ptr() / lv_out_len()          读取上一次字符串结果（UTF-8）
 //! op: 0 init / 1 resync(now) / 2 setRunning(r) / 3 setScene(id, playing) / 4 setDrs(en) / 5 drsReset
 //!     6 tick(now, fpsCap, u, r, p) / 7 drsStats / 8 pacing / 9 profiler / 10 overlay / 11 selftest / 12 info / 13 version
+//!     14 rngSeed(seed) / 15 rngNext -> i32 = floor(u*2^31) / 16 rngStats
 
 use crate::engine::Engine;
 use crate::VERSION;
@@ -117,6 +118,15 @@ pub extern "C" fn lv_call(op: i32, a: f64, b: f64, c: f64, d: f64, e: f64) -> i3
             set_out(s)
         }
         13 => set_out(VERSION.to_string()),
+        14 => {
+            with_engine((), |en| en.rng_seed(a));
+            0
+        }
+        15 => with_engine(0, |en| (en.rng_next() * 2147483648.0) as i32),
+        16 => {
+            let s = with_engine(String::from("{}"), |en| en.rng_stats_json());
+            set_out(s)
+        }
         _ => 0,
     }
 }

@@ -169,3 +169,28 @@ pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeInfo<'loca
     let s = with_engine(String::from("{}"), |e| e.info_json());
     to_jstring(&mut env, s)
 }
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeRngSeed<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    seed: jdouble,
+) {
+    with_engine((), |e| e.rng_seed(seed as f64));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeRngNext<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jdouble {
+    with_engine(0.0, |e| e.rng_next() as jdouble)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeRngStats<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jstring {
+    let s = with_engine(String::from("{}"), |e| e.rng_stats_json());
+    to_jstring(&mut env, s)
+}

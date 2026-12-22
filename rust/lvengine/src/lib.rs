@@ -16,6 +16,7 @@ pub mod drs;
 pub mod engine;
 pub mod pacing;
 pub mod profiler;
+pub mod rng;
 pub mod scenes;
 pub mod time;
 
@@ -25,12 +26,12 @@ mod jni_api;
 #[cfg(target_arch = "wasm32")]
 mod wasm_api;
 
-pub const VERSION: &str = "1.3.5";
+pub const VERSION: &str = "1.3.6";
 pub const NAME: &str = "LVEngine";
 
 /// 版本号编码（major*10000 + minor*100 + patch），供宿主 / 联调查询。
 pub fn version_code() -> i32 {
-    1 * 10000 + 3 * 100 + 5
+    1 * 10000 + 3 * 100 + 6
 }
 
 #[cfg(test)]
@@ -39,7 +40,7 @@ mod tests {
 
     #[test]
     fn version_constants() {
-        assert_eq!(VERSION, "1.3.5");
-        assert_eq!(version_code(), 10305);
+        assert_eq!(VERSION, "1.3.6");
+        assert_eq!(version_code(), 10306);
     }
 }

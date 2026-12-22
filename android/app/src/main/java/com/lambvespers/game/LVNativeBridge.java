@@ -3,13 +3,14 @@ package com.lambvespers.game;
 import android.webkit.JavascriptInterface;
 
 /**
- * LVEngine Rust 原生内核的 JS 桥（v1.3.5）
+ * LVEngine Rust 原生内核的 JS 桥（v1.3.6）
  *
  * 链路：WebView JS（window.LVNative） → 本类 @JavascriptInterface 方法 → JNI（liblvengine.so，Rust 实现）
  *
  * · 每帧只做 1 次桥调用：tick(now, fpsCap, prevU, prevR, prevP) → 返回紧凑 JSON
  *   （固定时间步时钟 / 帧率上限节流 / 动态分辨率 DRS 状态机 / 帧时间遥测 / 剖析器都在 Rust 里跑）
- * · 其余（drsStats / pacing / profiler / overlay / selftest / info）只在面板、调试或自检时按需调用
+ * · 其余（drsStats / pacing / profiler / overlay / selftest / info / rngStats）只在面板、调试或自检时按需调用
+ * · rngSeed / rngNext：引擎随机源（SplitMix64，状态在 Rust 内核里），震屏等每帧少量调用
  * · liblvengine.so 加载失败（缺对应 ABI 等）时 ok() 返回 false，页面自动改用内嵌的 lvengine.wasm（同一份 Rust 内核）继续运行（引擎内核没有 JS 实现）
  */
 public final class LVNativeBridge {
@@ -113,6 +114,23 @@ public final class LVNativeBridge {
         return LOADED ? nativeInfo() : "{}";
     }
 
+    /** 引擎随机源播种（SplitMix64） */
+    @JavascriptInterface
+    public void rngSeed(double seed) {
+        if (LOADED) nativeRngSeed(seed);
+    }
+
+    /** 引擎随机源下一个 [0,1) 随机数 */
+    @JavascriptInterface
+    public double rngNext() {
+        return LOADED ? nativeRngNext() : 0.0;
+    }
+
+    @JavascriptInterface
+    public String rngStats() {
+        return LOADED ? nativeRngStats() : "{}";
+    }
+
     // ---------------------------------------------------------------- JNI（Rust: rust/lvengine/src/jni_api.rs）
 
     private static native String nativeVersion();
@@ -142,4 +160,10 @@ public final class LVNativeBridge {
     private static native String nativeSelftest();
 
     private static native String nativeInfo();
+
+    private static native void nativeRngSeed(double seed);
+
+    private static native double nativeRngNext();
+
+    private static native String nativeRngStats();
 }
