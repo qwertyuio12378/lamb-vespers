@@ -116,6 +116,11 @@ impl Time {
             self.acc -= self.fixed;
             steps += 1;
         }
+        // 自适应步数上限（v1.3.2）：持续低帧（平滑帧间隔 > 28ms ≈ 36fps 以下）时单帧最多补 2 步 ——
+        // 防止低端机上「帧慢 → 补 3 步 update → 更慢」的死亡螺旋（代价是低帧时逻辑时间略慢于真实时间，由 acc 清零兜底）
+        if steps > 2 && self.ms_avg > 28.0 {
+            steps = 2;
+        }
         // 防止累加器在长卡顿后“债务雪球”
         if self.acc > self.fixed * 2.0 {
             self.acc = 0.0;
@@ -202,6 +207,20 @@ mod tests {
         assert_eq!(t.acc, 0.0);
         let s = t.begin_frame(5016.0, 0);
         assert!(s <= 1);
+    }
+
+    #[test]
+    fn slow_frames_cap_catchup_steps() {
+        let mut t = Time::new();
+        t.resync(0.0);
+        let mut last = 0;
+        for i in 1..=40 {
+            last = t.begin_frame(i as f64 * 50.0, 0); // 20fps 持续掉帧
+            if i >= 20 {
+                assert!(last >= 1 && last <= 2, "持续低帧时单帧最多补 2 步，实际 {}", last);
+            }
+        }
+        assert_eq!(last, 2);
     }
 
     #[test]
