@@ -10,6 +10,11 @@
 //!     lv_nav_build/lv_nav_flow/lv_nav_dir(打包)/lv_nav_dir_x/lv_nav_dir_y/lv_nav_blocked_at/lv_nav_dist_at/lv_nav_stats/lv_nav_focus_x/lv_nav_focus_y/lv_nav_dump_grid/lv_nav_dump_flow
 //!     lv_cam_configure/lv_cam_snap/lv_cam_reset/lv_cam_shake/lv_cam_punch/lv_cam_step/lv_cam_stats
 //!     lv_input_bind/lv_input_unbind/lv_input_key_down/lv_input_key_up/lv_input_clear/lv_input_end_frame/lv_input_down/lv_input_pressed/lv_input_released/lv_input_clear_bindings/lv_input_stick/lv_stick_x/lv_stick_y/lv_stick_len/lv_input_stats
+//!   补间动画 / 碰撞求解 / A* 寻路（v1.5.0）走独立导出：
+//!     lv_anim_ease/lv_anim_start/lv_anim_tick/lv_anim_value/lv_anim_progress/lv_anim_done/lv_anim_cancel/lv_anim_cancel_group/lv_anim_cancel_all/lv_anim_active/lv_anim_dump/lv_anim_stats
+//!     lv_phys_move/lv_phys_overlap/lv_phys_stats
+//!     lv_nav_find_path/lv_nav_path_stats
+//!   lv_call 追加 op：21 animStats / 22 physStats / 23 pathStats
 //!   字符串输入经 INBUF（lv_in_ptr 写入 UTF-8）：前 len 字节读取；lv_input_bind 为 action[0..alen] + code[alen..alen+clen]
 
 use crate::engine::Engine;
@@ -147,6 +152,18 @@ pub extern "C" fn lv_call(op: i32, a: f64, b: f64, c: f64, d: f64, e: f64) -> i3
         }
         20 => {
             let s = with_engine(String::from("{}"), |en| en.input_stats_json());
+            set_out(s)
+        }
+        21 => {
+            let s = with_engine(String::from("{}"), |en| en.anim_stats_json());
+            set_out(s)
+        }
+        22 => {
+            let s = with_engine(String::from("{}"), |en| en.phys_stats_json());
+            set_out(s)
+        }
+        23 => {
+            let s = with_engine(String::from("{}"), |en| en.nav_path_stats_json());
             set_out(s)
         }
         _ => 0,
@@ -527,5 +544,123 @@ pub extern "C" fn lv_stick_len() -> f64 {
 #[no_mangle]
 pub extern "C" fn lv_input_stats() -> i32 {
     let s = with_engine(String::from("{}"), |en| en.input_stats_json());
+    set_out(s)
+}
+
+// ————————————————————————— v1.5.0：补间动画（anim.rs） —————————————————————————
+
+#[no_mangle]
+pub extern "C" fn lv_anim_ease(ease_id: i32, t: f64) -> f64 {
+    with_engine(0.0, |en| en.anim_ease(ease_id, t))
+}
+
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn lv_anim_start(from: f64, to: f64, dur: f64, ease_id: i32, delay: f64, yoyo: i32, loops: i32, group: i32) -> i32 {
+    with_engine(-1, |en| en.anim_start(from, to, dur, ease_id, delay, yoyo != 0, loops, group))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_anim_tick(dt: f64) -> i32 {
+    with_engine(0, |en| en.anim_tick(dt))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_anim_value(id: i32) -> f64 {
+    with_engine(f64::NAN, |en| en.anim_value(id))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_anim_progress(id: i32) -> f64 {
+    with_engine(f64::NAN, |en| en.anim_progress(id))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_anim_done(id: i32) -> i32 {
+    with_engine(-1, |en| en.anim_done(id))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_anim_cancel(id: i32) -> i32 {
+    with_engine(0, |en| en.anim_cancel(id))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_anim_cancel_group(group: i32) -> i32 {
+    with_engine(0, |en| en.anim_cancel_group(group))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_anim_cancel_all() -> i32 {
+    with_engine(0, |en| en.anim_cancel_all())
+}
+
+#[no_mangle]
+pub extern "C" fn lv_anim_active() -> i32 {
+    with_engine(0, |en| en.anim_active())
+}
+
+#[no_mangle]
+pub extern "C" fn lv_anim_dump() -> i32 {
+    let s = with_engine(String::from("{\"tweens\":[]}"), |en| en.anim_dump_json());
+    set_out(s)
+}
+
+#[no_mangle]
+pub extern "C" fn lv_anim_stats() -> i32 {
+    let s = with_engine(String::from("{}"), |en| en.anim_stats_json());
+    set_out(s)
+}
+
+// ————————————————————————— v1.5.0：运动学碰撞求解（physics.rs） —————————————————————————
+
+/// 返回 1 = 有效解（JSON 在 OUT）/ 0 = 参数非法或碰撞世界未装载
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn lv_phys_move(x: f64, y: f64, r: f64, dx: f64, dy: f64, max_step: f64, w: f64, h: f64, margin: f64) -> i32 {
+    let (ok, s) = with_engine((0, String::from("{\"ok\":0,\"x\":0,\"y\":0,\"hit\":false,\"pushes\":0,\"steps\":0,\"dist\":0}")), |en| {
+        let js = en.phys_move_json(x, y, r, dx, dy, max_step, w, h, margin);
+        let ok = if js.starts_with("{\"ok\":1") { 1 } else { 0 };
+        (ok, js)
+    });
+    set_out(s);
+    ok
+}
+
+/// 返回 1 = 有穿透（JSON 在 OUT）/ 0 = 无穿透或非法输入
+#[no_mangle]
+pub extern "C" fn lv_phys_overlap(x: f64, y: f64, r: f64) -> i32 {
+    let (hit, s) = with_engine((0, String::from("{\"hit\":false}")), |en| {
+        let js = en.phys_overlap_json(x, y, r);
+        let hit = if js.starts_with("{\"hit\":true") { 1 } else { 0 };
+        (hit, js)
+    });
+    set_out(s);
+    hit
+}
+
+#[no_mangle]
+pub extern "C" fn lv_phys_stats() -> i32 {
+    let s = with_engine(String::from("{}"), |en| en.phys_stats_json());
+    set_out(s)
+}
+
+// ————————————————————————— v1.5.0：A* 网格寻路（nav.rs） —————————————————————————
+
+/// 返回 1 = 找到路径（JSON 在 OUT）/ 0 = 失败（JSON 里 reason 说明原因）；max_expand<=0 用默认 120000（覆盖 440×320 合图网格的最长可达路径）
+#[no_mangle]
+pub extern "C" fn lv_nav_find_path(x0: f64, y0: f64, x1: f64, y1: f64, max_expand: i32) -> i32 {
+    let (ok, s) = with_engine((0, String::from("{\"ok\":0,\"reason\":\"not_ready\",\"len\":0,\"rawLen\":0,\"steps\":0,\"expanded\":0,\"waypoints\":[]}")), |en| {
+        let js = en.nav_find_path_json(x0, y0, x1, y1, max_expand);
+        let ok = if js.starts_with("{\"ok\":1") { 1 } else { 0 };
+        (ok, js)
+    });
+    set_out(s);
+    ok
+}
+
+#[no_mangle]
+pub extern "C" fn lv_nav_path_stats() -> i32 {
+    let s = with_engine(String::from("{}"), |en| en.nav_path_stats_json());
     set_out(s)
 }

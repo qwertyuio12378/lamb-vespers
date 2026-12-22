@@ -677,3 +677,190 @@ pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeInputStats
     let s = with_engine(String::from("{}"), |e| e.input_stats_json());
     to_jstring(&mut env, s)
 }
+
+// ————————————————————————— v1.5.0：补间动画（anim.rs） —————————————————————————
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeAnimEase<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    ease_id: jint,
+    t: jdouble,
+) -> jdouble {
+    with_engine(0.0, |e| e.anim_ease(ease_id, t) as jdouble)
+}
+
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeAnimStart<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    from: jdouble,
+    to: jdouble,
+    dur: jdouble,
+    ease_id: jint,
+    delay: jdouble,
+    yoyo: jint,
+    loops: jint,
+    group: jint,
+) -> jint {
+    with_engine(-1, |e| e.anim_start(from, to, dur, ease_id, delay, yoyo != 0, loops, group) as jint)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeAnimTick<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    dt: jdouble,
+) -> jint {
+    with_engine(0, |e| e.anim_tick(dt) as jint)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeAnimValue<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    id: jint,
+) -> jdouble {
+    with_engine(f64::NAN, |e| e.anim_value(id) as jdouble)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeAnimProgress<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    id: jint,
+) -> jdouble {
+    with_engine(f64::NAN, |e| e.anim_progress(id) as jdouble)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeAnimDone<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    id: jint,
+) -> jint {
+    with_engine(-1, |e| e.anim_done(id) as jint)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeAnimCancel<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    id: jint,
+) -> jint {
+    with_engine(0, |e| e.anim_cancel(id) as jint)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeAnimCancelGroup<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    group: jint,
+) -> jint {
+    with_engine(0, |e| e.anim_cancel_group(group) as jint)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeAnimCancelAll<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jint {
+    with_engine(0, |e| e.anim_cancel_all() as jint)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeAnimActive<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jint {
+    with_engine(0, |e| e.anim_active() as jint)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeAnimDump<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jstring {
+    let s = with_engine(String::from("{\"tweens\":[]}"), |e| e.anim_dump_json());
+    to_jstring(&mut env, s)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeAnimStats<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jstring {
+    let s = with_engine(String::from("{}"), |e| e.anim_stats_json());
+    to_jstring(&mut env, s)
+}
+
+// ————————————————————————— v1.5.0：运动学碰撞求解（physics.rs） —————————————————————————
+
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativePhysMove<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    x: jdouble,
+    y: jdouble,
+    r: jdouble,
+    dx: jdouble,
+    dy: jdouble,
+    max_step: jdouble,
+    w: jdouble,
+    h: jdouble,
+    margin: jdouble,
+) -> jstring {
+    let s = with_engine(String::from("{\"ok\":0}"), |e| e.phys_move_json(x, y, r, dx, dy, max_step, w, h, margin));
+    to_jstring(&mut env, s)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativePhysOverlap<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    x: jdouble,
+    y: jdouble,
+    r: jdouble,
+) -> jstring {
+    let s = with_engine(String::from("{\"hit\":false}"), |e| e.phys_overlap_json(x, y, r));
+    to_jstring(&mut env, s)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativePhysStats<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jstring {
+    let s = with_engine(String::from("{}"), |e| e.phys_stats_json());
+    to_jstring(&mut env, s)
+}
+
+// ————————————————————————— v1.5.0：A* 网格寻路（nav.rs） —————————————————————————
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeNavFindPath<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    x0: jdouble,
+    y0: jdouble,
+    x1: jdouble,
+    y1: jdouble,
+    max_expand: jint,
+) -> jstring {
+    let s = with_engine(
+        String::from("{\"ok\":0,\"reason\":\"not_ready\",\"len\":0,\"rawLen\":0,\"steps\":0,\"expanded\":0,\"waypoints\":[]}"),
+        |e| e.nav_find_path_json(x0, y0, x1, y1, max_expand),
+    );
+    to_jstring(&mut env, s)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeNavPathStats<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jstring {
+    let s = with_engine(String::from("{}"), |e| e.nav_path_stats_json());
+    to_jstring(&mut env, s)
+}

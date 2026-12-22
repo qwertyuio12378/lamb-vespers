@@ -485,7 +485,7 @@ impl QueryWorld {
     }
 
     /// 收集线段包围盒（外扩 grow）覆盖格内的候选（去重）；返回是否用了全量回退
-    fn candidates(&mut self, x0: f64, y0: f64, x1: f64, y1: f64, grow: f64, out: &mut Vec<u32>) -> bool {
+    pub(crate) fn candidates(&mut self, x0: f64, y0: f64, x1: f64, y1: f64, grow: f64, out: &mut Vec<u32>) -> bool {
         out.clear();
         let n = self.colliders.len();
         if n == 0 {

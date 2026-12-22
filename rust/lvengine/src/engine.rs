@@ -1,12 +1,14 @@
 //! LVEngine 原生内核：把 时钟(time) + 动态分辨率(drs) + 帧时间遥测(pacing) + 剖析器(profiler) + 场景上下文 组装成
 //! 与 WebView 逐帧对接的引擎对象；所有统计/诊断以 JSON 字符串吐出（JNI / WASM 共用）。
 
+use crate::anim::AnimSystem;
 use crate::camera::Camera;
 use crate::drs::Drs;
 use crate::hash::{crc32, hex8};
 use crate::input::InputState;
 use crate::nav::{NavWorld, FOCUS_NONE};
 use crate::pacing::Pacing;
+use crate::physics::Physics;
 use crate::profiler::Profiler;
 use crate::query::{QueryWorld, KIND_CIRCLE, KIND_RECT, KIND_WALL};
 use crate::rng::Rng;
@@ -48,6 +50,10 @@ pub struct Engine {
     pub camera: Camera,
     /// v1.4.0：输入动作映射（键位绑定 / 按键边沿 / 摇杆整形）
     pub input: InputState,
+    /// v1.5.0：补间动画 / 缓动池
+    pub anim: AnimSystem,
+    /// v1.5.0：运动学圆体碰撞求解（推进 + 两遍顺序推出 + 边界钳制）
+    pub physics: Physics,
     pub scene: SceneId,
     pub playing: bool,
     pub running: bool,
@@ -119,6 +125,8 @@ impl Engine {
             nav: NavWorld::new(),
             camera: Camera::new(),
             input: InputState::new(),
+            anim: AnimSystem::new(),
+            physics: Physics::new(),
             scene: SceneId::Boot,
             playing: false,
             running: false,
@@ -407,6 +415,87 @@ impl Engine {
         self.input.stats_json()
     }
 
+    // ———————— 补间动画（v1.5.0，对应 JS LVEngine.anim） ————————
+
+    pub fn anim_ease(&self, ease_id: i32, t: f64) -> f64 {
+        crate::anim::ease(ease_id, t)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn anim_start(&mut self, from: f64, to: f64, dur: f64, ease_id: i32, delay: f64, yoyo: bool, loops: i32, group: i32) -> i32 {
+        self.anim.start(from, to, dur, ease_id, delay, yoyo, loops, group)
+    }
+
+    pub fn anim_tick(&mut self, dt: f64) -> i32 {
+        self.anim.tick(dt)
+    }
+
+    /// 当前值；不存在返回 NaN
+    pub fn anim_value(&self, id: i32) -> f64 {
+        self.anim.value(id).unwrap_or(f64::NAN)
+    }
+
+    /// 当前趟进度 0..1；不存在返回 NaN
+    pub fn anim_progress(&self, id: i32) -> f64 {
+        self.anim.progress(id).unwrap_or(f64::NAN)
+    }
+
+    pub fn anim_done(&self, id: i32) -> i32 {
+        self.anim.done(id)
+    }
+
+    pub fn anim_cancel(&mut self, id: i32) -> i32 {
+        self.anim.cancel(id)
+    }
+
+    pub fn anim_cancel_group(&mut self, group: i32) -> i32 {
+        self.anim.cancel_group(group)
+    }
+
+    pub fn anim_cancel_all(&mut self) -> i32 {
+        self.anim.cancel_all()
+    }
+
+    pub fn anim_active(&self) -> i32 {
+        self.anim.active()
+    }
+
+    pub fn anim_dump_json(&self) -> String {
+        self.anim.dump_json()
+    }
+
+    pub fn anim_stats_json(&self) -> String {
+        self.anim.stats_json()
+    }
+
+    // ———————— 运动学碰撞求解（v1.5.0，对应 JS LVEngine.physics） ————————
+
+    /// 移动圆体：返回结果 JSON（含 x/y/hit/pushes/steps/dist）；查询世界未装载 / 参数非法 → ok=0 原样返回
+    #[allow(clippy::too_many_arguments)]
+    pub fn phys_move_json(&mut self, x: f64, y: f64, r: f64, dx: f64, dy: f64, max_step: f64, w: f64, h: f64, margin: f64) -> String {
+        let res = self.physics.move_circle(&mut self.query, x, y, r, dx, dy, max_step, w, h, margin);
+        self.physics.move_json(&res)
+    }
+
+    pub fn phys_overlap_json(&mut self, x: f64, y: f64, r: f64) -> String {
+        let o = self.physics.overlap(&mut self.query, x, y, r);
+        self.physics.overlap_json(&o)
+    }
+
+    pub fn phys_stats_json(&self) -> String {
+        self.physics.stats_json()
+    }
+
+    // ———————— A* 网格寻路（v1.5.0，对应 JS LVEngine.nav.findPath） ————————
+
+    pub fn nav_find_path_json(&mut self, x0: f64, y0: f64, x1: f64, y1: f64, max_expand: i32) -> String {
+        self.nav.find_path(x0, y0, x1, y1, max_expand)
+    }
+
+    pub fn nav_path_stats_json(&self) -> String {
+        self.nav.path_stats_json()
+    }
+
     pub fn active(&self) -> bool {
         self.drs.active(self.scene.gameplay(), self.playing)
     }
@@ -549,7 +638,7 @@ impl Engine {
         let p = self.pacing.stats();
         let a = &self.profiler.avg;
         format!(
-            "{{\"fps\":{},\"low1\":{},\"total\":{},\"u\":{},\"r\":{},\"p\":{},\"steps\":{},\"samples\":{},\"drs\":{},\"enabled\":{},\"segs\":{},\"rays\":{},\"navFlows\":{},\"navCells\":{}}}",
+            "{{\"fps\":{},\"low1\":{},\"total\":{},\"u\":{},\"r\":{},\"p\":{},\"steps\":{},\"samples\":{},\"drs\":{},\"enabled\":{},\"segs\":{},\"rays\":{},\"navFlows\":{},\"navCells\":{},\"animActive\":{},\"physCalls\":{}}}",
             jnum(round_to(self.time.fps, 1)),
             jnum(p.low1_fps),
             jnum(round_to(a.total, 1)),
@@ -563,7 +652,9 @@ impl Engine {
             self.query.segs,
             self.query.rays,
             self.nav.flows,
-            self.nav.last_visited
+            self.nav.last_visited,
+            self.anim.active(),
+            self.physics.stats.calls
         )
     }
 
@@ -572,7 +663,7 @@ impl Engine {
         // 载体内核形态：APK = JNI + liblvengine.so；浏览器 = 内嵌 lvengine.wasm（同一份 Rust 代码的 wasm32 构建）
         let (kind, lib) = if cfg!(target_arch = "wasm32") { ("wasm", "lvengine.wasm") } else { ("jni", "liblvengine.so") };
         format!(
-            "{{\"version\":{},\"lib\":{},\"kind\":{},\"abi\":{},\"core\":\"rust\",\"fps\":{},\"frame\":{},\"samples\":{},\"avgMs\":{{\"update\":{},\"render\":{},\"present\":{},\"total\":{}}},\"lastSteps\":{},\"drs\":{},\"pacing\":{},\"fixedStepMs\":{},\"maxSteps\":{},\"running\":{},\"scene\":{},\"sceneLabel\":{},\"playing\":{},\"active\":{},\"points\":{},\"rng\":{},\"query\":{},\"nav\":{},\"camera\":{},\"input\":{}}}",
+            "{{\"version\":{},\"lib\":{},\"kind\":{},\"abi\":{},\"core\":\"rust\",\"fps\":{},\"frame\":{},\"samples\":{},\"avgMs\":{{\"update\":{},\"render\":{},\"present\":{},\"total\":{}}},\"lastSteps\":{},\"drs\":{},\"pacing\":{},\"fixedStepMs\":{},\"maxSteps\":{},\"running\":{},\"scene\":{},\"sceneLabel\":{},\"playing\":{},\"active\":{},\"points\":{},\"rng\":{},\"query\":{},\"nav\":{},\"camera\":{},\"input\":{},\"anim\":{},\"physics\":{}}}",
             jstr(VERSION),
             jstr(lib),
             jstr(kind),
@@ -599,7 +690,9 @@ impl Engine {
             self.query_stats_json(),
             self.nav_stats_json(),
             self.cam_stats_json(),
-            self.input_stats_json()
+            self.input_stats_json(),
+            self.anim_stats_json(),
+            self.phys_stats_json()
         )
     }
 
@@ -760,6 +853,92 @@ impl Engine {
                 n_act, n_bound, n_keys, crate::input::DEFAULT_DZ, crate::input::DEFAULT_CURVE
             ),
         ));
+
+        // 补间动画（v1.5.0）：clone 副本演练 quadOut 0→10 / 0.5s，不污染引擎状态
+        {
+            let mut ta = self.anim.clone();
+            let tid = ta.start(0.0, 10.0, 0.5, 2, 0.0, false, 0, 0);
+            let mid = if tid > 0 {
+                ta.tick(0.25);
+                ta.value(tid).unwrap_or(f64::NAN)
+            } else {
+                f64::NAN
+            };
+            let fin_v = if tid > 0 {
+                ta.tick(1.0);
+                ta.value(tid).unwrap_or(f64::NAN)
+            } else {
+                f64::NAN
+            };
+            let ok = tid > 0 && (mid - 7.5).abs() < 1e-6 && ta.done(tid) == 1 && (fin_v - 10.0).abs() < 1e-9;
+            items.push((
+                String::from("补间动画（Rust）"),
+                ok,
+                format!(
+                    "缓动 {} 种 · 活跃 {} · 演练 0→10 / 0.5s quadOut：t=0.25s 得 {:.3} · 完结 {:.1}",
+                    crate::anim::EASE_COUNT,
+                    self.anim.active(),
+                    mid,
+                    fin_v
+                ),
+            ));
+        }
+        // 碰撞求解（v1.5.0）：独立小世界演练（不读写引擎碰撞世界）
+        {
+            let mut pq = crate::physics::test_world(&[(300.0, 200.0, 340.0, 420.0)], &[], 1000.0, 600.0);
+            let mut pp = Physics::new();
+            let pr = pp.move_circle(&mut pq, 250.0, 260.0, 10.0, 200.0, 0.0, 0.0, 1000.0, 600.0, 2.0);
+            let po = pp.overlap(&mut pq, 293.0, 300.0, 10.0);
+            let ok = pr.ok && pr.hit && (pr.x - 290.0).abs() < 0.05 && po.hit && (po.depth - 3.0).abs() < 1e-6;
+            items.push((
+                String::from("碰撞求解（Rust）"),
+                ok,
+                format!(
+                    "演练：侧撞停于 x={:.1}（墙 x=300 · r=10）· 穿透探测 {:.1}px · 已解算 {} 次",
+                    pr.x, po.depth, self.physics.stats.calls
+                ),
+            ));
+        }
+        // 网格寻路（v1.5.0）：nav 就绪时 clone 副本演练 A*；未烘焙时待命
+        {
+            let (ok, detail) = if self.nav.ready && self.nav.cols > 0 && self.nav.rows > 0 {
+                let mut nv = self.nav.clone();
+                let cols = nv.cols as i32;
+                let rows = nv.rows as i32;
+                let mut f1: i32 = -1;
+                let mut f2: i32 = -1;
+                for i in 0..(cols * rows) {
+                    if nv.blocked[i as usize] == 0 {
+                        if f1 < 0 {
+                            f1 = i;
+                        }
+                        f2 = i;
+                    }
+                }
+                if f1 >= 0 && f2 >= 0 {
+                    let (x0, y0) = nv.cell_center(f1);
+                    let (x1, y1) = nv.cell_center(f2);
+                    let js = nv.find_path(x0, y0, x1, y1, 0);
+                    let ok = js.contains("\"ok\":1") && nv.path_len >= 1;
+                    (
+                        ok,
+                        format!(
+                            "演练：{} 格自由网格 · 路点 {} 个 / 原始 {} 格 · 展开 {} 格 · 已寻路 {} 次",
+                            cols * rows,
+                            nv.path_len,
+                            nv.path_steps,
+                            nv.path_expanded,
+                            self.nav.paths
+                        ),
+                    )
+                } else {
+                    (true, String::from("网格全阻挡 · 待命"))
+                }
+            } else {
+                (self.nav.paths == 0, String::from("尚未烘焙（当前无活动地图）· A* 寻路待命"))
+            };
+            items.push((String::from("网格寻路（Rust）"), ok, detail));
+        }
 
         let mut out = String::from("[");
         for (i, (name, ok, detail)) in items.iter().enumerate() {
@@ -935,7 +1114,7 @@ mod tests {
         }
         let s = e.selftest_json();
         assert!(!s.contains("\"ok\":false"), "selfest 应全部通过: {}", s);
-        assert_eq!(s.matches("\"ok\":true").count(), 11);
+        assert_eq!(s.matches("\"ok\":true").count(), 14);
     }
 
     #[test]
@@ -1062,7 +1241,7 @@ mod tests {
         e.tick(16.7, 0, 1.0, 1.0, 1.0);
         let s0 = e.selftest_json();
         assert!(!s0.contains("\"ok\":false"), "{}", s0);
-        assert_eq!(s0.matches("\"ok\":true").count(), 11);
+        assert_eq!(s0.matches("\"ok\":true").count(), 14);
         assert!(s0.contains("尚未烘焙") && s0.contains("未配置") && s0.contains("0 个动作"), "{}", s0);
         // 活动状态
         e.col_begin(160.0, 40.0, 640.0, 640.0);
@@ -1078,7 +1257,7 @@ mod tests {
         e.input_key_down("KeyW");
         let s1 = e.selftest_json();
         assert!(!s1.contains("\"ok\":false"), "{}", s1);
-        assert_eq!(s1.matches("\"ok\":true").count(), 11);
+        assert_eq!(s1.matches("\"ok\":true").count(), 14);
         assert!(s1.contains("网格 20×20") && s1.contains("2 个动作 · 2 个绑定键"), "{}", s1);
     }
 

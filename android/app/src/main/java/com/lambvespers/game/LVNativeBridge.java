@@ -3,7 +3,7 @@ package com.lambvespers.game;
 import android.webkit.JavascriptInterface;
 
 /**
- * LVEngine Rust 原生内核的 JS 桥（v1.4.0）
+ * LVEngine Rust 原生内核的 JS 桥（v1.5.0）
  *
  * 链路：WebView JS（window.LVNative） → 本类 @JavascriptInterface 方法 → JNI（liblvengine.so，Rust 实现）
  *
@@ -20,6 +20,12 @@ import android.webkit.JavascriptInterface;
  *   camSnap 落位、camShake/camPunch 加震屏 / 冲击缩放、camReset 清特效
  * · 输入映射（v1.4.0）：inputBind 自定义键位（独占 / 追加）、inputKeyDown/Up 喂物理键、inputDown/Pressed/Released
  *   查动作按住 / 按下边沿 / 松开边沿、inputEndFrame 每帧清边沿、inputStick 做摇杆死区 + 曲线整形
+ * · 补间动画（v1.5.0，Rust anim.rs）：animStart 建补间（from→to / 时长 / 14 种缓动 / 延迟 / 往返 / 循环 / 分组），
+ *   animTick 推进，animValue/animProgress/animDone 查值，animCancel* 取消，animDump/animStats 调试
+ * · 碰撞求解（v1.5.0，Rust physics.rs）：physMove 圆体分步位移 + 两遍顺序推出 + 边界钳制（返回 JSON），
+ *   physOverlap 最深穿透查询，physStats 统计
+ * · A* 寻路（v1.5.0，Rust nav.rs）：navFindPath 网格 A*（8 邻域禁切角 · 最优代价）+ LOS 拉直（返回 JSON 路点），
+ *   navPathStats 寻路统计
  * · liblvengine.so 加载失败（缺对应 ABI 等）时 ok() 返回 false，页面自动改用内嵌的 lvengine.wasm（同一份 Rust 内核）继续运行（引擎内核没有 JS 实现）
  */
 public final class LVNativeBridge {
@@ -388,6 +394,100 @@ public final class LVNativeBridge {
     public String inputStats() {
         return LOADED ? nativeInputStats() : "{}";
     }
+    // ---------------------------------------------------------------- 补间动画 / 碰撞求解 / A* 寻路（v1.5.0）
+
+    /** 缓动求值：easeId 0..13，t ∈ [0,1] */
+    @JavascriptInterface
+    public double animEase(int easeId, double t) {
+        return LOADED ? nativeAnimEase(easeId, t) : 0.0;
+    }
+
+    /** 新建补间：返回 id（>=1）或 -1（参数非法 / 池满 512） */
+    @JavascriptInterface
+    public int animStart(double from, double to, double dur, int easeId, double delay, boolean yoyo, int loops, int group) {
+        return LOADED ? nativeAnimStart(from, to, dur, easeId, delay, yoyo ? 1 : 0, loops, group) : -1;
+    }
+
+    /** 推进 dt 秒：返回本次完结的补间数 */
+    @JavascriptInterface
+    public int animTick(double dt) {
+        return LOADED ? nativeAnimTick(dt) : 0;
+    }
+
+    @JavascriptInterface
+    public double animValue(int id) {
+        return LOADED ? nativeAnimValue(id) : Double.NaN;
+    }
+
+    @JavascriptInterface
+    public double animProgress(int id) {
+        return LOADED ? nativeAnimProgress(id) : Double.NaN;
+    }
+
+    /** 1 已完成 / 0 进行中 / -1 不存在 */
+    @JavascriptInterface
+    public int animDone(int id) {
+        return LOADED ? nativeAnimDone(id) : -1;
+    }
+
+    @JavascriptInterface
+    public int animCancel(int id) {
+        return LOADED ? nativeAnimCancel(id) : 0;
+    }
+
+    @JavascriptInterface
+    public int animCancelGroup(int group) {
+        return LOADED ? nativeAnimCancelGroup(group) : 0;
+    }
+
+    @JavascriptInterface
+    public int animCancelAll() {
+        return LOADED ? nativeAnimCancelAll() : 0;
+    }
+
+    @JavascriptInterface
+    public int animActive() {
+        return LOADED ? nativeAnimActive() : 0;
+    }
+
+    @JavascriptInterface
+    public String animDump() {
+        return LOADED ? nativeAnimDump() : "{\"tweens\":[]}";
+    }
+
+    @JavascriptInterface
+    public String animStats() {
+        return LOADED ? nativeAnimStats() : "{}";
+    }
+
+    /** 移动圆体：返回结果 JSON {ok,x,y,hit,pushes,steps,dist}；参数非法 / 碰撞世界未装载 → ok=0 */
+    @JavascriptInterface
+    public String physMove(double x, double y, double r, double dx, double dy, double maxStep, double w, double h, double margin) {
+        return LOADED ? nativePhysMove(x, y, r, dx, dy, maxStep, w, h, margin) : "{\"ok\":0}";
+    }
+
+    /** 最深穿透：返回 {hit,nx,ny,depth,id,kind} */
+    @JavascriptInterface
+    public String physOverlap(double x, double y, double r) {
+        return LOADED ? nativePhysOverlap(x, y, r) : "{\"hit\":false}";
+    }
+
+    @JavascriptInterface
+    public String physStats() {
+        return LOADED ? nativePhysStats() : "{}";
+    }
+
+    /** A* 寻路：返回 {ok,len,rawLen,steps,expanded,start,goal,waypoints}；maxExpand<=0 用默认 120000 */
+    @JavascriptInterface
+    public String navFindPath(double x0, double y0, double x1, double y1, int maxExpand) {
+        return LOADED ? nativeNavFindPath(x0, y0, x1, y1, maxExpand) : "{\"ok\":0,\"reason\":\"not_ready\",\"len\":0,\"rawLen\":0,\"steps\":0,\"expanded\":0,\"waypoints\":[]}";
+    }
+
+    @JavascriptInterface
+    public String navPathStats() {
+        return LOADED ? nativeNavPathStats() : "{}";
+    }
+
 
     // ---------------------------------------------------------------- JNI（Rust: rust/lvengine/src/jni_api.rs）
 
@@ -516,4 +616,41 @@ public final class LVNativeBridge {
     private static native double nativeInputStickLen();
 
     private static native String nativeInputStats();
+
+    // —— 补间动画（v1.5.0，Rust anim.rs）——
+    private static native double nativeAnimEase(int easeId, double t);
+
+    private static native int nativeAnimStart(double from, double to, double dur, int easeId, double delay, int yoyo, int loops, int group);
+
+    private static native int nativeAnimTick(double dt);
+
+    private static native double nativeAnimValue(int id);
+
+    private static native double nativeAnimProgress(int id);
+
+    private static native int nativeAnimDone(int id);
+
+    private static native int nativeAnimCancel(int id);
+
+    private static native int nativeAnimCancelGroup(int group);
+
+    private static native int nativeAnimCancelAll();
+
+    private static native int nativeAnimActive();
+
+    private static native String nativeAnimDump();
+
+    private static native String nativeAnimStats();
+
+    // —— 碰撞求解（v1.5.0，Rust physics.rs）——
+    private static native String nativePhysMove(double x, double y, double r, double dx, double dy, double maxStep, double w, double h, double margin);
+
+    private static native String nativePhysOverlap(double x, double y, double r);
+
+    private static native String nativePhysStats();
+
+    // —— A* 寻路（v1.5.0，Rust nav.rs）——
+    private static native String nativeNavFindPath(double x0, double y0, double x1, double y1, int maxExpand);
+
+    private static native String nativeNavPathStats();
 }

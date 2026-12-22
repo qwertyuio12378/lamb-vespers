@@ -1,4 +1,4 @@
-# LVEngine v1.4.0 —— 商用引擎技术文档
+# LVEngine v1.5.0 —— 商用引擎技术文档
 
 > LVEngine 是《血羔晚祷 · LAMB VESPERS》背后的**自研 2D 游戏引擎**。内核用 Rust 编写（零 unsafe 依赖、std only，Android 侧仅加 `jni` crate），经两条桥同时服务两种运行载体：
 > - **Web / WebView**：`wasm32-unknown-unknown` → `lvengine.wasm`（内嵌进 `index.html`，base64 单文件零外部请求）
@@ -16,16 +16,16 @@
 └───────────────────────────────────────────┬───────────────────────────────────────────────────────────┘
                                             │  window.LVEngine  (src/engine.js · 门面 + 模块注册表 + 双桥适配)
                      ┌──────────────────────┴──────────────────────┐
-                     │            LVNativeBridge.java              │  Android WebView @JavascriptInterface（63 个方法）
+                     │            LVNativeBridge.java              │  Android WebView @JavascriptInterface（82 个方法）
                      └──────────────────────┬──────────────────────┘
               ┌─────────────────────────────┴─────────────────────────────┐
               │   lvengine.wasm（WebView 内嵌）     liblvengine.so（JNI，2 ABI）│
               └─────────────────────────────┬─────────────────────────────┘
-                                            │  同一份 Rust 内核（rust/lvengine，78 项单测）
-  time / drs / pacing / profiler / scenes / rng / hash / query / nav / camera / input / engine 状态机 / JSON 协议
+                                            │  同一份 Rust 内核（rust/lvengine，102 项单测）
+  time / drs / pacing / profiler / scenes / rng / hash / query / nav(流场+A*) / camera / input / anim / physics / engine 状态机 / JSON 协议
 ```
 
-## 2. 模块清单（`LVEngine.modules()` 共 13 个）
+## 2. 模块清单（`LVEngine.modules()` 共 15 个）
 
 | 模块 | 版本 | 说明 |
 | --- | --- | --- |
@@ -42,17 +42,19 @@
 | `spatial` | 1.3.6 | 均匀空间网格（碰撞宽相位，`Grid(cell,maxPad,w,h)`） |
 | `assets` | 1.3.6 | 离屏画布登记（按组统计张数/像素/估算内存） |
 | `query` | 1.3.8 | 碰撞查询（Rust 均匀网格宽相位 + 精确线段通道 `clear` / 射线 `ray`） |
-| `nav` | **1.4.0** | 导航流场（网格烘焙 / 8 邻域 BFS / 有界搜索 / 3 步前瞻方向） |
+| `nav` | **1.5.0** | 导航流场（网格烘焙 / 8 邻域 BFS / 有界搜索 / 3 步前瞻方向）+ **A* 网格寻路**（`findPath / pathStats`） |
 | `camera` | **1.4.0** | 2D 摄像机（指数跟随 / 边界钳制 / trauma 震屏 / 冲击缩放） |
-| `input` | **1.4.0** | 输入映射（动作-键位独占绑定 / 按下-松开边沿 / 摇杆死区与曲线整形） |
+| `input` | 1.4.0 | 输入映射（动作-键位独占绑定 / 按下-松开边沿 / 摇杆死区与曲线整形） |
+| `anim` | **1.5.0** | 补间动画（512 容量 Tween 池 / 14 种缓动 / delay / yoyo / loop / 分组取消） |
+| `physics` | **1.5.0** | 运动学圆体碰撞求解（≤7px 子步 / 2 遍顺序推出 / 边界钳制 / 最深穿透探测） |
 
-> `LVEngine.selftest()` 共 **27** 项（Rust 侧 11 项 + 原生内核 1 项 + 引擎子系统 15 项），`LVEngine.info()` 返回完整快照。
+> `LVEngine.selftest()` 共 **33** 项（Rust 侧 14 项 + 原生内核 1 项 + 引擎子系统 18 项），`LVEngine.info()` 返回完整快照。
 
 ## 3. Rust 内核（`rust/lvengine`）
 
 | 文件 | 职责 | 关键常量 |
 | --- | --- | --- |
-| `lib.rs` | 版本（`VERSION = "1.4.0"`、`version_code() = 10400`）、模块导出 | — |
+| `lib.rs` | 版本（`VERSION = "1.5.0"`、`version_code() = 10500`）、模块导出 | — |
 | `engine.rs` | 每帧状态机 + 子系统聚合 + 全部 JSON 协议（`overlay_json / info_json / selftest_json` 等） | — |
 | `time.rs` | 固定步时钟 + 帧率上限截止时刻累加器 | `STEP = 1/60`、`MAX_STEPS 4` |
 | `drs.rs` | 动态分辨率状态机 | `MIN 0.55 / MAX 1.0`、窗口 30 帧 |
@@ -62,13 +64,15 @@
 | `rng.rs` | SplitMix64 | 64 bit 状态 |
 | `hash.rs` | CRC32（IEEE） | 标准向量 `123456789 → cbf43926` |
 | `query.rs` | 碰撞查询宽相位 + 精确测试 | `MAX_COLLIDERS 4096`、`MAX_CELLS 262144` |
-| `nav.rs` | 导航流场 | `MAX_NAV_CELLS 524288`、`NEAREST_R 5`、`FOCUS_NONE -9999` |
+| `nav.rs` | 导航流场 + A* 寻路（v1.5.0） | `MAX_NAV_CELLS 524288`、`NEAREST_R 5`、`FOCUS_NONE -9999`、`PATH_DEFAULT_MAX_EXPAND 120000`、`PATH_MAX_EXPAND_CAP 200000` |
 | `camera.rs` | 2D 摄像机 | `FOLLOW_K 6.5`、`TRAUMA_MAX 1.8`、`PUNCH_MAX 1.6`、`SHAKE_PX 15`、`PUNCH_ZOOM 0.027` |
 | `input.rs` | 输入映射 | `MAX_ACTIONS 24`、`MAX_KEYS 32`、`DEFAULT_DZ 0.16`、`DEFAULT_CURVE 1.25` |
-| `wasm_api.rs` | wasm C ABI（`lv_*` 导出 + `lv_call(op)` JSON 通道） | 内嵌 b64 ≈ 157 KB |
-| `jni_api.rs` | 62 个 `Java_com_lambvespers_game_LVNativeBridge_native*` | — |
+| `anim.rs` | 补间动画（v1.5.0） | `MAX_TWEENS 512`、`EASE_COUNT 14`、`LOOP_INF -1`、`MAX_LAP_STEPS 64` |
+| `physics.rs` | 运动学圆体碰撞求解（v1.5.0） | `MAX_SUBSTEP_PX 7`、`MAX_SUBSTEPS 4096`、`RESOLVE_PASSES 2` |
+| `wasm_api.rs` | wasm C ABI（`lv_*` 导出 + `lv_call(op)` JSON 通道；v1.5.0 增 17 个导出 + op 21/22/23） | wasm 170738 B / 内嵌 b64 227652 字符 |
+| `jni_api.rs` | 79 个 `Java_com_lambvespers_game_LVNativeBridge_native*` | — |
 
-## 4. v1.4.0 新子系统 API 参考（JS 门面）
+## 4. 子系统 API 参考（JS 门面）
 
 ### 4.1 `LVEngine.nav` —— 导航流场
 
@@ -126,6 +130,56 @@ LVEngine.input.stats()                    // { actions:[{name,keys,down,pressed,
 
 - 游戏键位表 `SETTINGS.keys` 经 `syncKeybindsToEngine()`（`setKeybind / resetKeybinds` 末尾自动调用）序列化为 12 动作 / 13 键位；`keyActDown/actPressed/actReleased` 读内核；左摇杆（`bindStick.setFrom`）调 `input.stick(…, 0.16, 1.25)`。
 
+### 4.4 `LVEngine.anim` —— 补间动画 / 缓动（Rust `anim.rs`）
+
+```js
+LVEngine.anim.eases                                // 14 个缓动名：linear, quadIn, quadOut, quadInOut, cubicIn, cubicOut, cubicInOut, quartOut, sineInOut, expoOut, backOut, elasticOut, bounceOut, circOut
+LVEngine.anim.easeIndex(nameOrId)                  // 名称 → 0..13；数字透传；未知 → -1
+LVEngine.anim.ease(idOrName, t)                    // 缓动求值（t 钳到 [0,1]、NaN→0、越界→1、未知→linear）
+LVEngine.anim.start({ from, to, dur, ease, delay, yoyo, loop, loops, group }) // → id(>=1) 或 -1（非法 / 池满 512）
+LVEngine.anim.tick(dt)                             // 推进 dt 秒 → 本次完结数（delay 消耗 / 跨多趟连续结算，单帧最多 64 趟）
+LVEngine.anim.value(id) / progress(id)             // 当前值 / 趟内进度 0..1（不存在 → null）；delay 期间 value=from、progress=0
+LVEngine.anim.done(id)                             // 1 完成 / 0 进行中 / -1 不存在
+LVEngine.anim.cancel(id) / cancelGroup(g) / cancelAll() // 取消（cancelGroup(0) 忽略）
+LVEngine.anim.active() / dump() / stats()          // 活跃数 / {tweens:[{id,group,value,from,to,t,dur,p,ease,dir,loop,loops,yoyo,done}]} / {active,total,started,finished,cancelled,ticks,capacity:512,eases:14,js}
+```
+
+语义要点：
+- **yoyo**：去程 `dir=+1`（进度 `t/dur`），回程 `dir=-1`（进度 `1−t/dur`，值 `to+(from−to)·ease(p)`）——往返连续无跳变；`loop: true` 无限，`loop: n` 共 n 趟（yoyo 时 1 趟 = 去 + 回），`loops` 直传内核（0 单次 / n 额外重复 n 次 / −1 无限）；有限往返结束后停在 `from`。
+- **回收**：已完结（含取消）的补间在下一次 `start` 时从池中清除，因此旧 id 在下次 `start` 后查 `value → null` / `done → -1`。
+- **健壮性**：`dur<=0`、非有限 `from/to/dur/delay` → `start` 返回 −1；`tick(dt<=0 / NaN)` 返回 0；512 池满返回 −1。
+
+### 4.5 `LVEngine.physics` —— 运动学圆体碰撞求解（Rust `physics.rs`）
+
+```js
+LVEngine.physics.move(x, y, dx, dy, r, { maxStep, w, h, margin })
+// → { ok:1, x, y, hit, pushes, steps, dist } 或 null（参数非法 / 碰撞世界未装载）
+LVEngine.physics.overlap(x, y, r)   // → { hit, nx, ny, depth, id, kind }（最深穿透：法线指向外 + 深度 + 碰撞体 id/kind）
+LVEngine.physics.stats()            // { calls, steps, pushes, clamps, overlaps, hitMoves, substep:7, substepsMax:4096, passes:2, js:{moves,overlaps} }
+```
+
+语义要点：
+- **子步防隧穿**：位移长度 `len` 按 `maxStep`（默认 7px，≤1024）拆成 `n = ceil(len/maxStep)` 个子步（≤4096），逐子步移动后做 2 遍顺序推出。
+- **与 `core.js resolveEntity` 同式**：矩形推出（圆-矩形最近点，圆心在矩形内时按最近面推出），圆形推出（`d2>1e-4` 沿径向、否则 `(1,0)` 水平方向），注册顺序 = 墙 → 矩形 → 圆（`QueryWorld` 的 id 序）。
+- **世界边界钳制**：`w>0 且 h>0` 时钳到 `[r+margin, w−r−margin]`（`w<=0` 或 `h<=0` 不钳制）；钳制也算一次 `hit`。
+- **计数**：`calls`（每次有效求解）/ `steps`（子步总数）/ `pushes`（推出次数）/ `clamps`（发生边界钳制的子步数）/ `hitMoves`（有碰撞或钳制的求解次数）/ `overlaps`（穿透探测调用数）。
+- **接入**：`combat.js` 闪避（`dashT=0.17s`、820px/s）时若 `!G.interior && !p.onWall && !G.driving && !G.rideBoat` 则调用 `physics.move(p.x, p.y, dashDirX·dLen, dashDirY·dLen, p.r, { maxStep: 7, w: WORLD.w, h: WORLD.h, margin: 2 })`，成功后 `resolveEntity` 再按动态规则（闸门 / 海岸浅滩 / 深水）兜底一次。
+
+### 4.6 `LVEngine.nav.findPath` —— A* 网格寻路（Rust `nav.rs`）
+
+```js
+LVEngine.nav.findPath(x0, y0, x1, y1, maxExpand)
+// 成功 → { ok:1, len, rawLen, steps, cost, expanded, start:[x,y], goal:[x,y], waypoints:[[x,y],...] }
+// 失败 → { ok:0, reason:'bad_args'|'not_ready'|'unsupported'|'start_blocked'|'goal_blocked'|'unreachable'|'max_expand', len:0, rawLen:0, steps:0, expanded, waypoints:[] }
+LVEngine.nav.pathStats()            // { paths, lastLen, lastSteps, lastExpanded, js:{calls} }
+```
+
+语义要点：
+- **网格**：来自 `nav.build({cell,pad,w,h})` 烘焙的可走性网格（8 邻域、禁切角）；起止格先 clamp 到网格内，阻挡时取 5×5 邻域最近自由格（起止皆阻挡分别返回 `start_blocked / goal_blocked`）。
+- **A***：二叉堆 + octile 启发 `10·(dx+dy) − 6·min(dx,dy)`；正交代价 10、对角 14；`maxExpand<=0` 用默认 120000（上限 200000），超过返回 `reason:'max_expand'`。
+- **拉直**：从精确起点贪心连到 DDA 视线（对角穿越要求两个正交邻格皆自由）最远的格中心，终点格原本自由时末路点用精确 `(x1,y1)`，否则用最近自由格中心；`len` 为拉直后路点数，`rawLen` 为 A* 原始格数（`steps = rawLen − 1`；同格直接 `len=1, steps=0, expanded=0, waypoints=[[x1,y1]]`），`cost` 为 A* 最优代价（同格 0）。
+- **接入**：引擎级寻路服务，游戏侧可按需调用（`nav.pathStats()` 计入 `info().nav`）。
+
 ## 5. 双桥对照
 
 | 通道 | Web（wasm） | Android（JNI） | 说明 |
@@ -134,22 +188,25 @@ LVEngine.input.stats()                    // { actions:[{name,keys,down,pressed,
 | nav | `lv_nav_build / flow / dir / dir_x / dir_y / blocked_at / dist_at / focus_x / focus_y / dump_grid / dump_flow / stats` | `nativeNavBuild / NavFlow / NavDir / NavDirX / NavDirY / NavBlockedAt / NavDistAt / NavStats / NavFocusX / NavFocusY` | `dir` 方向打包成 i32（高 16 位 x、低 16 位 y，各 `round(v·32767)` 补码；精度 ±1/32767 ≈ 3e-5） |
 | camera | `lv_cam_configure / snap / reset / shake / punch / step / stats / zoom` | `nativeCamConfigure / CamSnap / CamReset / CamShake / CamPunch / CamStep / CamStats / CamZoom` | `step` 返回 JSON |
 | input | `lv_input_bind(len_a, len_c, append) / unbind / key_down / key_up / clear / end_frame / down / pressed / released / clear_bindings / stats / stick / stick_x / stick_y / stick_len` | `nativeInputBind(String,String,int) / …` | wasm 侧字符串经 `INBUF`（`lv_in_ptr`）传入 |
+| anim（v1.5.0） | `lv_anim_ease / start / tick / value / progress / done / cancel / cancel_group / cancel_all / active / dump(OUT) / stats(OUT or op 21)` | `nativeAnimEase / AnimStart / AnimTick / AnimValue / AnimProgress / AnimDone / AnimCancel / AnimCancelGroup / AnimCancelAll / AnimActive / AnimDump / AnimStats` | `start(from,to,dur,ease,delay,yoyo:i32,loops,group)→id`；`dump/stats` 返回 JSON 字符串 |
+| physics（v1.5.0） | `lv_phys_move(x,y,r,dx,dy,maxStep,w,h,margin)→i32` + OUT JSON；`lv_phys_overlap(x,y,r)→i32` + OUT JSON；`lv_phys_stats`/op 22 | `nativePhysMove(9 d)→String / nativePhysOverlap(3 d)→String / nativePhysStats→String` | `move` 返回 1=有效（OUT 里 `ok:1`）/ 0=无效 |
+| path（v1.5.0） | `lv_nav_find_path(x0,y0,x1,y1,max_expand)→i32` + OUT JSON；`lv_nav_path_stats`/op 23 | `nativeNavFindPath(4 d + jint)→String / nativeNavPathStats→String` | 返回 1=找到路径 / 0=失败（OUT JSON 带 `reason`） |
 
 ## 6. 构建与测试（完整链路）
 
 ```bash
 export PATH="$HOME/.cargo/bin:$PATH"
-cd rust/lvengine && cargo test --release            # Rust 单测 78 项
-cd ../.. && bash rust/build_wasm.sh                  # → rust/lvengine.wasm (~118 KB)
+cd rust/lvengine && cargo test --release            # Rust 单测 102 项
+cd ../.. && bash rust/build_wasm.sh                  # → rust/lvengine.wasm (170738 B)
 ANDROID_HOME=/path/to/android-sdk bash rust/build_android.sh   # → jniLibs/<abi>/liblvengine.so
-python3 build.py                                     # → index.html（内嵌 wasm b64 ≈ 157 KB）
-ANDROID_HOME=... VERSION_NAME=1.4.0 VERSION_CODE=15 bash android/tools/build_apk.sh
+python3 build.py                                     # → index.html（内嵌 wasm b64 227652 字符）
+ANDROID_HOME=... VERSION_NAME=1.5.0 VERSION_CODE=16 bash android/tools/build_apk.sh
 ```
 
 测试资产（Playwright 真实页面）：
-- `tests_v140/test_engine140.py` —— 专项 47 项：启动/模块/自检 27 项、nav 合成世界与 JS 参照逐格/逐点对拍、camera 解析解与震屏/冲击、input 绑定/边沿/摇杆、真实键盘与改键、第一幕与基地合图流场/摄像机接管、震屏/受伤/传送、帧率。
-- `tests_v140/test_engine140_regress_engine.py` —— 内核只由 Rust 执行、无 JS 引擎实现、帧率上限、DRS、浮层、无内核环境门禁。
-- `tests_v140/test_engine140_regress_subsystems.py` —— cull / spatial / assets / rng / storage 回归。
+- `tests_v150/test_engine150.py` —— 专项 33 项：启动 / 版本 1.5.0 / 15 模块 / 自检 33 项；anim（14 种缓动 × 13 采样点 = 182 点对拍最大误差 2.2e-16、生命周期 / delay / yoyo+loop / 取消与分组 / 池 512 / overshoot / dump+stats / 非法参数）；physics（合成世界 12 点 overlap + 70 例 move 与 JS 同式参照对拍 0 差异、薄墙不隧穿、边界钳制、w=h=0 不钳、非法 null、stats）；nav.findPath（合成世界主例 + 20 随机 + 阻挡目标 + 同格 + bad_args / max_expand / unreachable + 禁切角 + 第一幕 10 对 + 基地 8 对随机寻路 A* 代价与 JS Dijkstra 最优代价 0 差异、路点 DDA LOS 全合法）；闪避接入（空地 150.3px / calls+11 / 贴墙停 33=48−15 / hitMoves+10 / 贴边钳 17=r+2）；第一幕与基地 60fps、自检 33 项全过、浮层含 `补间 0 · 物理 N`、snapshot 含 anim/physics。
+- `tests_v150/test_engine150_regress_engine.py` —— 内核只由 Rust 执行、无 JS 引擎实现、帧率上限、DRS、浮层（含 `补间 / 物理`）、无内核环境门禁。
+- `tests_v150/test_engine150_regress_subsystems.py` —— cull / spatial / assets / rng / storage 回归 + info().anim / physics 字段。
 
 ## 7. 性能基线（headless Chromium / SwiftShader，1440×900）
 
@@ -171,12 +228,13 @@ ANDROID_HOME=... VERSION_NAME=1.4.0 VERSION_CODE=15 bash android/tools/build_apk
 | 1.3.6 | `cull / spatial / assets / rng` 四子系统；rng.rs SplitMix64 |
 | 1.3.7 | 存档服务：Rust CRC32 + 信封 + 备份槽自愈 |
 | 1.3.8 | 碰撞查询：Rust 均匀网格宽相位 + 精确线段通道/射线；自检 21 项；单测 53 |
-| **1.4.0** | **导航流场 / 2D 摄像机 / 输入映射三子系统；JNI 62 导出；wasm 35 新导出；自检 27 项；单测 78** |
+| 1.4.0 | 导航流场 / 2D 摄像机 / 输入映射三子系统；JNI 62 导出；wasm 35 新导出；自检 27 项；单测 78 |
+| **1.5.0** | **补间动画 / 运动学碰撞求解 / A* 网格寻路三子系统；JNI 79 导出（+17）；wasm +17 导出（op 21/22/23）；自检 33 项；单测 102；闪避位移改由引擎物理求解** |
 
 ## 9. 商用与兼容说明
 
 - **许可**：LVEngine 为《血羔晚祷 · LAMB VESPERS》项目自研引擎，源码随本仓库分发；Rust 内核仅依赖 `std`（Android 侧额外依赖 `jni` crate，Apache-2.0/MIT）。
 - **确定性**：Rust 端全部计算不使用浮点平台差异敏感路径以外的外部状态；`rng` 固定种子序列可复现；`camera` 的随机偏移由引擎 `rng` 驱动。
-- **内存上限**：`query` 4096 碰撞体 / 262144 格；`nav` 524288 格（单格 32px 对应世界 ≤ 约 23000×23000）；`input` 24 动作 × 32 键。
+- **内存上限**：`query` 4096 碰撞体 / 262144 格；`nav` 524288 格（单格 32px 对应世界 ≤ 约 23000×23000）、A* 展开 ≤ 200000 格；`input` 24 动作 × 32 键；`anim` Tween 池 512；`physics` 单次最多 4096 子步。
 - **安全**：JS 侧无 `eval`；wasm/JNI 入力字符串走长度前缀的 UTF-8 缓冲；所有外部 JSON 输出由内核序列化（字符串做转义）。
 - **平台**：Android 7.0+（arm64-v8a / armeabi-v7a）；Web 端需支持 WebAssembly 的现代浏览器或 Android WebView（Chrome 57+）。
