@@ -92,6 +92,21 @@ find "$OUT/gen" "$MAIN/java" -name "*.java" > "$OUT/sources.txt"
 
 # 5) 打进 APK + 对齐 + 签名
 ( cd "$OUT/dex" && zip -q -X "$OUT/base-unsigned.apk" classes.dex )
+
+# 4b) 原生库（Rust 引擎内核 liblvengine.so → APK 内 lib/<abi>/liblvengine.so，不压缩存储）
+if [ -d "$MAIN/jniLibs" ] && [ -n "$(find "$MAIN/jniLibs" -name '*.so' -print -quit 2>/dev/null)" ]; then
+  rm -rf "$OUT/libstage"; mkdir -p "$OUT/libstage/lib"
+  for abi_dir in "$MAIN"/jniLibs/*/; do
+    abi="$(basename "$abi_dir")"
+    ls "$abi_dir"*.so >/dev/null 2>&1 || continue
+    mkdir -p "$OUT/libstage/lib/$abi"
+    cp -f "$abi_dir"*.so "$OUT/libstage/lib/$abi/"
+  done
+  ( cd "$OUT/libstage" && find lib -type f -name '*.so' | zip -q -X -0 "$OUT/base-unsigned.apk" -@ )
+  echo "native libs:"; ( cd "$OUT/libstage" && find lib -type f -name '*.so' | sort )
+else
+  echo "WARN: jniLibs 下没有 .so（先跑 bash rust/build_android.sh），本次 APK 将只带 JS 引擎回退" >&2
+fi
 "$BT/zipalign" -f -p 4 "$OUT/base-unsigned.apk" "$OUT/aligned.apk"
 APK_NAME="lamb-vespers-v${VERSION_NAME}.apk"
 "$BT/apksigner" sign --ks "$KS" --ks-key-alias "$KS_ALIAS" --ks-pass "pass:$KS_PASS" --key-pass "pass:$KS_PASS" \

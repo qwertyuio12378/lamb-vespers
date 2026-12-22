@@ -13,6 +13,7 @@
     <application
         android:allowBackup="true"
         android:appCategory="game"
+        android:extractNativeLibs="true"
         android:hardwareAccelerated="true"
         android:icon="@mipmap/ic_launcher"
         android:isGame="true"

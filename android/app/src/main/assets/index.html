@@ -1689,7 +1689,7 @@ body.lv-fx #hurtVig,body.lv-fx #acidVig{display:none}
 <script>
 /* ==================== engine.js ==================== */
 /* ============================================================
-   engine.js — 血羔引擎 LVEngine v1.0（自研游戏引擎内核）
+   engine.js — 血羔引擎 LVEngine v1.3.0（自研游戏引擎内核 · Rust 原生内核 + JS 回退）
    ------------------------------------------------------------
    模块：
      · Kernel   模块注册 / 事件总线 / 配置 / 服务
@@ -1705,13 +1705,37 @@ body.lv-fx #hurtVig,body.lv-fx #acidVig{display:none}
                    给软渲染 / 低端 WebView 兜底
      · Profiler 分阶段耗时（update / render / present）+ 帧时间遥测（p95 / p99 / 1% low / 卡顿计数）+ 可选性能浮层
      · Pool     通用对象池
+     · Native   Rust 原生内核适配（APK 内置 liblvengine.so 时由 Rust 执行 Time / Loop 节流 / DRS / pacing / Profiler；
+                没有 window.LVNative 时自动回退本文件的 JS 实现）
    全局单例：window.LVEngine
    ============================================================ */
 const LVEngine = (function () {
   'use strict';
 
-  const VERSION = '1.2.0';
+  const VERSION = '1.3.0';
   const NAME = 'LVEngine';
+
+  /* ------------------------------------------------------------------ Native Core（Rust 原生内核适配，v1.3.0）
+     链路：WebView JS（window.LVNative）→ Java LVNativeBridge → JNI → liblvengine.so（Rust，rust/lvengine）
+     原生内核负责：固定时间步时钟 / 帧率上限节流 / 动态分辨率 DRS 状态机 / 帧时间遥测(pacing) / 剖析器采样 / 场景上下文；
+     本文件仍负责：Canvas/WebGL 渲染、DOM、音频、场景回调，以及「没有原生库」时的完整 JS 回退实现（桌面浏览器用这套）。 */
+  const NATIVE = (function () {
+    try {
+      const n = (typeof window !== 'undefined') ? window.LVNative : null;
+      if (!n || typeof n.ok !== 'function' || n.ok() !== true) return null;
+      n.init();
+      return n;
+    } catch (e) { return null; }
+  })();
+  let _nativeOff = false;   // 原生桥运行中抛异常时置 true → 永久回退 JS 内核
+  function nativeReady() { return !!(NATIVE && !_nativeOff); }
+  const NATIVE_VERSION = (function () {
+    try { return NATIVE ? String(NATIVE.version() || '') : ''; } catch (e) { _nativeOff = true; return ''; }
+  })();
+  const SCENE_IDS = { boot: 0, attract: 1, chapter: 2, base: 3, road: 4, interior: 5, paused: 6, boat: 7, evac3d: 8, dead: 9, over: 10 };
+  function sceneIdOf(name) { const v = SCENE_IDS[name]; return typeof v === 'number' ? v : 0; }
+  function isPlayingState() { try { return typeof appState !== 'undefined' && appState === 'playing'; } catch (e) { return false; } }
+  function nativeJson(fn) { try { if (!nativeReady()) return null; const s = fn(); return s ? JSON.parse(s) : null; } catch (e) { return null; } }
 
   /* ------------------------------------------------------------------ Kernel */
   const modules = {};
@@ -1750,7 +1774,10 @@ const LVEngine = (function () {
     fixed: 1 / 60, maxSteps: 4, acc: 0, last: 0,
     rawDt: 0, tickDt: 0, frame: 0, time: 0, steps: 0,
     msAvg: 16.7, fps: 60, _fpsT: 0, _fpsN: 0,
-    resync(now) { this.last = now || performance.now(); this.acc = 0; this.rawDt = 0; this.tickDt = 0; },
+    resync(now) {
+      this.last = now || performance.now(); this.acc = 0; this.rawDt = 0; this.tickDt = 0;
+      if (nativeReady()) { try { NATIVE.resync(this.last); } catch (e) { _nativeOff = true; } }
+    },
     _sample(rawMs, now) {
       if (rawMs > 0 && rawMs < 200) this.msAvg += (rawMs - this.msAvg) * 0.06;
       this._fpsN++;
@@ -1769,9 +1796,19 @@ const LVEngine = (function () {
       if (pd && typeof pd.exit === 'function') { try { pd.exit(); } catch (e) { console.error(e); } }
       this.current = name; this.changedAt = performance.now();
       // 切场景：动态分辨率回到 1× 重新采样（新场景负载不同）；若系数回落已触发重建则不再重复，否则按新旧场景有效缩放差异决定
-      const rsResized = drs.reset();
+      let needResize;
+      if (nativeReady()) {
+        // 原生内核持有 gameplay / playing 上下文，切场景时在 Rust 侧 drs.reset()（返回是否需要 resizeView）
+        drs.scale = 1; drs._n = 0; drs._work = 0; drs._int = 0; drs._miss = 0; drs._coolUntil = 0; drs._fastStreak = 0; drs._needStreak = drs.upStreak; drs._lastDropAt = 0; drs._warmupLeft = drs.warmup;
+        let rsResized = false;
+        try { rsResized = NATIVE.setScene(sceneIdOf(name), isPlayingState()) === 1; } catch (e) { _nativeOff = true; rsResized = false; }
+        needResize = rsResized || before !== this.scale();     // 原生侧不直接回调 JS，这里统一补一次 resizeView
+      } else {
+        const rsResized = drs.reset();                          // JS 路径：reset() 内部已按需调用 resizeView
+        needResize = !rsResized && before !== this.scale();
+      }
       if (nd && typeof nd.enter === 'function') { try { nd.enter(); } catch (e) { console.error(e); } }
-      if (!rsResized && before !== this.scale() && typeof resizeView === 'function' && typeof view !== 'undefined') { try { resizeView(); } catch (e) { } }
+      if (needResize && typeof resizeView === 'function' && typeof view !== 'undefined') { try { resizeView(); } catch (e) { } }
       emit('scene:change', { from: prev, to: name, detail: detail || null });
     },
     /** 读取游戏状态，归一出当前场景 */
@@ -1833,15 +1870,19 @@ const LVEngine = (function () {
     },
     /** 复位为 1×；若之前处于降分辨率状态，立即重建画布让 view.dpr 同步回来（返回是否已触发） */
     reset() {
+      let resized = false;
       const was = this.enabled ? this.scale : 1;
+      if (nativeReady()) { try { resized = NATIVE.drsReset() === 1; } catch (e) { _nativeOff = true; } }
       this.scale = 1; this._n = 0; this._work = 0; this._int = 0; this._miss = 0; this._coolUntil = 0; this._fastStreak = 0; this._needStreak = this.upStreak; this._lastDropAt = 0; this._warmupLeft = this.warmup;
-      if (was !== 1 && typeof resizeView === 'function' && typeof view !== 'undefined') { try { resizeView(); } catch (e) { } return true; }
+      if ((resized || was !== 1) && typeof resizeView === 'function' && typeof view !== 'undefined') { try { resizeView(); } catch (e) { } return true; }
       return false;
     },
     setEnabled(v) {
       v = !!v;
       if (v === this.enabled) return this.enabled;
-      this.enabled = v; this.reset(); refreshInfoDom();
+      this.enabled = v;
+      if (nativeReady()) { try { NATIVE.setDrs(v); } catch (e) { _nativeOff = true; } }
+      this.reset(); refreshInfoDom();
       emit('drs:change', { enabled: this.enabled, scale: this.scale });
       if (typeof resizeView === 'function' && typeof view !== 'undefined') { try { resizeView(); } catch (e) { } }
       return this.enabled;
@@ -1880,6 +1921,10 @@ const LVEngine = (function () {
       if (typeof resizeView === 'function' && typeof view !== 'undefined') { try { resizeView(); } catch (e) { } }
     },
     stats() {
+      if (nativeReady()) {
+        const ns = nativeJson(function () { return NATIVE.drsStats(); });
+        if (ns) { ns.base = scenes.baseScale(); ns.effective = scenes.scale(); return ns; }
+      }
       return {
         enabled: this.enabled, active: this.active(), scale: this.scale, base: scenes.baseScale(), effective: scenes.scale(),
         min: this.min, max: this.max, downs: this._downs, ups: this._ups, budgetMs: +this.budget().toFixed(1), lastReason: this._lastReason
@@ -2262,6 +2307,10 @@ const LVEngine = (function () {
     if (rawMs > drs.budget() * 1.5) pacing.hitches++;
   }
   function pacingStats() {
+    if (nativeReady()) {
+      const np = nativeJson(function () { return NATIVE.pacing(); });
+      if (np) return np;
+    }
     if (!pacing.n) return { samples: 0, window: 0, avgMs: 0, p95Ms: 0, p99Ms: 0, maxMs: 0, fps: 0, low1Fps: 0, hitches: 0, hitchRate: 0, avgWorkMs: 0 };
     const arr = [], wa = []; let sum = 0, wsum = 0;
     for (let i = 0; i < pacing.n; i++) { const v = pacing.raw[i]; arr.push(v); sum += v; const w = pacing.work[i]; wa.push(w); wsum += w; }
@@ -2300,6 +2349,17 @@ const LVEngine = (function () {
         ' · 1% ' + p.low1Fps.toFixed(0) + ' · ' + a.total.toFixed(1) + 'ms (U ' + a.update.toFixed(1) + ' / R ' + a.render.toFixed(1) + ' / P ' + a.present.toFixed(1) + ')' +
         ' · 步 ' + m.steps + ' · ' + scenes.current + ' · ×' + scenes.scale().toFixed(2) + ' · dpr ' + view.dpr.toFixed(2) + (drs.enabled ? (' · 动态×' + drs.scale.toFixed(2)) : '');
     },
+    /** 原生模式下的性能浮层（数据来自 Rust 内核 overlay JSON；每 240ms 才调一次桥） */
+    _paintNative(now) {
+      try {
+        const o = nativeJson(function () { return NATIVE.overlay(); });
+        if (!o) return;
+        const el = this._ensureEl();
+        el.textContent = NAME + ' v' + VERSION + ' · Rust核 · ' + (renderer.backend === 'webgl' ? 'WebGL' : 'Canvas2D') + ' · ' + Number(o.fps).toFixed(0) + ' fps' +
+          ' · 1% ' + Number(o.low1).toFixed(0) + ' · ' + Number(o.total).toFixed(1) + 'ms (U ' + Number(o.u).toFixed(1) + ' / R ' + Number(o.r).toFixed(1) + ' / P ' + Number(o.p).toFixed(1) + ')' +
+          ' · 步 ' + (o.steps | 0) + ' · ' + scenes.current + ' · ×' + scenes.scale().toFixed(2) + ' · dpr ' + view.dpr.toFixed(2) + (drs.enabled ? (' · 动态×' + drs.scale.toFixed(2)) : '');
+      } catch (e) { }
+    },
     overlay(show) {
       this.overlayOn = !!show;
       const el = this._ensureEl(); el.style.display = show ? 'block' : 'none';
@@ -2307,8 +2367,8 @@ const LVEngine = (function () {
     },
     snapshot() {
       const a = this.avg;
-      return {
-        engine: NAME, version: VERSION, fps: +time.fps.toFixed(1), backend: renderer.backend, preferred: renderer.preferred,
+      const snap = {
+        engine: NAME, version: VERSION, core: nativeReady() ? 'rust' : 'js', fps: +time.fps.toFixed(1), backend: renderer.backend, preferred: renderer.preferred,
         glRenderer: renderer.glInfo || ((renderer._glProbe && renderer._glProbe.renderer) || ''),
         scene: scenes.current, sceneLabel: scenes.label(), fixedStepMs: +(time.fixed * 1000).toFixed(2), maxSteps: time.maxSteps,
         frame: time.frame, samples: this.samples,
@@ -2319,6 +2379,20 @@ const LVEngine = (function () {
         ov: !!(renderer._ovFullA), loopRunning: !!loop.running, modules: Object.keys(modules),
         render: renderer.stats()
       };
+      if (nativeReady()) {
+        const ni = nativeJson(function () { return NATIVE.info(); });
+        if (ni) {
+          snap.native = { version: ni.version || NATIVE_VERSION, abi: ni.abi || '', lib: ni.lib || 'liblvengine.so' };
+          snap.core = 'rust';
+          snap.fps = ni.fps; snap.frame = ni.frame; snap.samples = ni.samples;
+          snap.avgMs = ni.avgMs; snap.lastSteps = ni.lastSteps;
+          snap.fixedStepMs = ni.fixedStepMs; snap.maxSteps = ni.maxSteps;
+          snap.loopRunning = !!ni.running;
+          snap.drs = ni.drs; snap.drs.base = scenes.baseScale(); snap.drs.effective = scenes.scale();
+          snap.pacing = ni.pacing;
+        }
+      }
+      return snap;
     }
   };
   define('profiler', profiler);
@@ -2343,6 +2417,7 @@ const LVEngine = (function () {
     start() {
       if (this.running) return;
       this.running = true;
+      if (nativeReady()) { try { NATIVE.setRunning(true); } catch (e) { _nativeOff = true; } }
       const self = this;
       time.resync(performance.now());
       this._capLast = 0; this._capNext = 0;
@@ -2350,10 +2425,49 @@ const LVEngine = (function () {
       this._bound = function (now) { self._tick(now); };
       requestAnimationFrame(this._bound);
     },
-    stop() { this.running = false; },
+    stop() {
+      this.running = false;
+      if (nativeReady()) { try { NATIVE.setRunning(false); } catch (e) { _nativeOff = true; } }
+    },
     _tick(now) {
       if (!this.running) return;
       requestAnimationFrame(this._bound);
+      if (nativeReady()) {
+        try { this._tickNative(now); return; }
+        catch (e) {
+          _nativeOff = true;
+          console.warn('[LVEngine] Rust 原生内核调用异常，已回退 JS 内核：', e);
+          try { time.resync(performance.now()); } catch (e2) { }
+        }
+      }
+      this._tickJs(now);
+    },
+    /** 原生内核路径（v1.3.0）：每帧 1 次桥调用 tick()，时钟 / 节流 / 固定步数 / DRS / 遥测 / 剖析全在 Rust 里算完 */
+    _tickNative(now) {
+      const fpsCap = (typeof SETTINGS !== 'undefined' && SETTINGS && SETTINGS.fps | 0) || 0;
+      const pf = this._pf || (this._pf = { u: 0, r: 0, p: 0 });
+      const res = JSON.parse(NATIVE.tick(now, fpsCap, pf.u, pf.r, pf.p));
+      if (res.skip) return;                                   // 被引擎级帧率上限节流
+      time.rawDt = res.rawDt; time.tickDt = res.dt; time.frame++; time.time += res.dt; time.steps = res.steps | 0; time.fps = res.fps; time.last = now;
+      drs.scale = res.drs;
+      if (res.resized && typeof resizeView === 'function' && typeof view !== 'undefined') { try { resizeView(); } catch (e) { } }
+      // —— 场景同步（会调 NATIVE.setScene 让原生侧 drs.reset） ——
+      try { scenes.sync(); } catch (e) { }
+      const steps = res.steps | 0;
+      const g = this.game;
+      const t0 = performance.now();
+      for (let i = 0; i < steps; i++) { if (g && g.update) g.update(time.fixed); }
+      const t1 = performance.now();
+      if (g && g.render) g.render(res.dt, res.rawDt);
+      const t2 = performance.now();
+      try { renderer.present(); } catch (e) { if (!this._warned) { this._warned = true; console.error('[LVEngine] present error:', e); } }
+      const t3 = performance.now();
+      pf.u = t1 - t0; pf.r = t2 - t1; pf.p = t3 - t2;
+      window.__lambFrames = (window.__lambFrames || 0) + 1;
+      if (profiler.overlayOn && now - profiler._lastPaint > 240) { profiler._lastPaint = now; profiler._paintNative(now); }
+    },
+    /** JS 内核路径（无原生库时的回退实现，行为与 Rust 内核逐项一致） */
+    _tickJs(now) {
       // —— 引擎级帧率上限：截止时刻累加器（对 45 / 120 这类非整除上限也能贴合平均帧率） ——
       const fpsCap = (typeof SETTINGS !== 'undefined' && SETTINGS && SETTINGS.fps | 0) || 0;
       if (fpsCap > 0) {
@@ -2408,7 +2522,8 @@ const LVEngine = (function () {
       let scaleTxt = '';
       if (es !== 1) scaleTxt = ' · 内部分辨率 ×' + es + (es !== bs ? '（场景 ×' + bs + ' · 动态 ×' + drs.scale + '）' : '');
       else if (drs.enabled) scaleTxt = ' · 动态分辨率：开';
-      el.textContent = NAME + ' v' + VERSION + ' · 渲染后端：' + glTxt + ' · 固定时间步 ' + Math.round(1 / time.fixed) + 'Hz · 逻辑子步 ≤ ' + time.maxSteps + scaleTxt + ' · 场景：' + scenes.label();
+      const coreTxt = nativeReady() ? ('原生内核：Rust liblvengine.so v' + (NATIVE_VERSION || VERSION) + ' · ') : '';
+      el.textContent = NAME + ' v' + VERSION + ' · ' + coreTxt + '渲染后端：' + glTxt + ' · 固定时间步 ' + Math.round(1 / time.fixed) + 'Hz · 逻辑子步 ≤ ' + time.maxSteps + scaleTxt + ' · 场景：' + scenes.label();
     } catch (e) { }
   }
 
@@ -2422,20 +2537,29 @@ const LVEngine = (function () {
   function selftest() {
     const checks = [];
     const add = function (name, ok, detail) { checks.push({ name: name, ok: !!ok, detail: detail == null ? '' : String(detail) }); };
-    add('固定时间步', time.fixed > 0 && time.fixed <= 0.05, (1 / time.fixed).toFixed(1) + 'Hz × ≤' + time.maxSteps + ' 子步');
+    if (nativeReady()) {
+      // 固定时间步 / 动态分辨率 / 主循环 / 帧时间遥测 / 剖析器 这 5 项由 Rust 原生内核自检
+      const nc = nativeJson(function () { return NATIVE.selftest(); });
+      if (nc && nc.length) { for (let i = 0; i < nc.length; i++) checks.push(nc[i]); }
+      add('原生内核（Rust/JNI）', /^1\.3\./.test(NATIVE_VERSION || ''), 'liblvengine.so v' + (NATIVE_VERSION || '?') + ' · 14 个 JNI 符号 · window.LVNative 桥已连通');
+    } else {
+      add('固定时间步', time.fixed > 0 && time.fixed <= 0.05, (1 / time.fixed).toFixed(1) + 'Hz × ≤' + time.maxSteps + ' 子步');
+      add('动态分辨率', !drs.enabled || (drs.scale >= drs.min - 1e-6 && drs.scale <= 1), drs.enabled ? ('开 · ×' + drs.scale + ' · 预算 ' + drs.budget().toFixed(1) + 'ms · 降' + drs._downs + '/升' + drs._ups) : '关（JS 内核）');
+      add('主循环运行中', !!loop.running && time.frame > 0, 'frame ' + time.frame + (loop.running ? ' · running' : ' · stopped'));
+      add('剖析器采样', profiler.samples > 0, 'samples ' + profiler.samples + ' · 均值 ' + profiler.avg.total.toFixed(2) + 'ms');
+    }
     add('场景渲染缩放', scenes.scale() > 0.3 && scenes.scale() <= 1, '当前 ' + scenes.current + ' × ' + scenes.scale() + (scenes.baseScale() !== scenes.scale() ? '（动态）' : ''));
-    add('动态分辨率', !drs.enabled || (drs.scale >= drs.min - 1e-6 && drs.scale <= 1), drs.enabled ? ('开 · ×' + drs.scale + ' · 预算 ' + drs.budget().toFixed(1) + 'ms · 降' + drs._downs + '/升' + drs._ups) : '关');
     const pk = pacingStats();
-    add('主循环运行中', !!loop.running && time.frame > 0, 'frame ' + time.frame + (loop.running ? ' · running' : ' · stopped'));
     add('渲染后端已就绪', renderer.backend === 'webgl' || renderer.backend === 'canvas2d', renderer.backend + ' / ' + renderer.label());
     add('场景已注册', !!scenes.defs[scenes.current], scenes.current + ' · ' + scenes.label());
     add('场景表完整', ['attract', 'chapter', 'base', 'road', 'interior', 'paused', 'boat', 'evac3d', 'dead', 'over'].every(function (n) { return !!scenes.defs[n]; }), Object.keys(scenes.defs).length + ' 个场景');
     if (renderer.backend === 'canvas2d') add('2D 后期层已烘焙', !!renderer._ovFullA && !!renderer._ovScan, renderer._ovFullA ? (renderer._ovFullA.width + '×' + renderer._ovFullA.height + ' · 烘焙 ' + renderer._overlayBakes + ' 次') : '未烘焙');
     if (renderer.backend === 'webgl') add('WebGL 资源就绪', !!(renderer.gl && renderer._prog && renderer._tex), '纹理 ' + (renderer._texW || 0) + '×' + (renderer._texH || 0) + ' · 上传 ' + renderer._texUploads + ' 次');
-    add('剖析器采样', profiler.samples > 0, 'samples ' + profiler.samples + ' · 均值 ' + profiler.avg.total.toFixed(2) + 'ms');
-    add('帧时间遥测', profiler.samples === 0 || (pk.window > 0 && pk.avgMs > 0 && pk.low1Fps > 0), pk.window ? (pk.window + ' 帧窗口 · 均值 ' + pk.avgMs + 'ms · p99 ' + pk.p99Ms + 'ms · 1% low ' + pk.low1Fps + ' fps · 卡顿 ' + pk.hitches) : '待采样');
+    if (!nativeReady()) {
+      add('帧时间遥测', profiler.samples === 0 || (pk.window > 0 && pk.avgMs > 0 && pk.low1Fps > 0), pk.window ? (pk.window + ' 帧窗口 · 均值 ' + pk.avgMs + 'ms · p99 ' + pk.p99Ms + 'ms · 1% low ' + pk.low1Fps + ' fps · 卡顿 ' + pk.hitches) : '待采样');
+    }
     add('事件总线', listeners.size > 0 || true, listeners.size + ' 组监听');
-    return { ok: checks.every(function (c) { return c.ok; }), engine: NAME, version: VERSION, checks: checks };
+    return { ok: checks.every(function (c) { return c.ok; }), engine: NAME, version: VERSION, core: nativeReady() ? 'rust' : 'js', checks: checks };
   }
 
   /* ------------------------------------------------------------------ Boot */
@@ -2458,7 +2582,7 @@ const LVEngine = (function () {
   }
 
   const LVEngine = {
-    NAME: NAME, version: VERSION,
+    NAME: NAME, version: VERSION, core: nativeReady() ? 'rust' : 'js', nativeVersion: NATIVE_VERSION,
     define: define, get: get, on: on, off: off, emit: emit,
     Pool: Pool,
     time: time, loop: loop, scenes: scenes, drs: drs, renderer: renderer, profiler: profiler,

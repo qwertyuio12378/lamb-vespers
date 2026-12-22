@@ -7,3 +7,5 @@ android/app/build/
 *.iml
 .DS_Store
 Thumbs.db
+# rust build outputs
+rust/lvengine/target/

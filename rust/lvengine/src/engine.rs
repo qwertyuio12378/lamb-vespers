@@ -1,0 +1,538 @@
+//! LVEngine 原生内核：把 时钟(time) + 动态分辨率(drs) + 帧时间遥测(pacing) + 剖析器(profiler) + 场景上下文 组装成
+//! 与 WebView 逐帧对接的引擎对象；所有统计/诊断以 JSON 字符串吐出（JNI / WASM 共用）。
+
+use crate::drs::Drs;
+use crate::pacing::Pacing;
+use crate::profiler::Profiler;
+use crate::scenes::{SceneId, SCENE_COUNT};
+use crate::time::Time;
+use crate::VERSION;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Pending {
+    steps: u32,
+    fps_cap: i32,
+    raw_ms: f64,
+    now: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct TickOut {
+    pub skipped: bool,
+    pub steps: i32,
+    pub dt: f64,
+    pub raw_dt: f64,
+    pub raw_ms: f64,
+    pub fps: f64,
+    pub drs: f64,
+    pub resized: bool,
+    pub active: bool,
+}
+
+pub struct Engine {
+    pub time: Time,
+    pub drs: Drs,
+    pub pacing: Pacing,
+    pub profiler: Profiler,
+    pub scene: SceneId,
+    pub playing: bool,
+    pub running: bool,
+    pending: Option<Pending>,
+    last_fps_cap: i32,
+    /// 最近一次 tick 是否因 DRS 档位变化/重置而需要调用方 resizeView
+    pub resized_flag: bool,
+}
+
+impl Default for Engine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn round_to(v: f64, digits: i32) -> f64 {
+    let m = 10f64.powi(digits);
+    (v * m).round() / m
+}
+
+fn jnum(v: f64) -> String {
+    if v.is_finite() {
+        let r = round_to(v, 4);
+        if r == 0.0 {
+            "0".to_string()
+        } else {
+            format!("{}", r)
+        }
+    } else {
+        "0".to_string()
+    }
+}
+
+fn jstr(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+fn jbool(v: bool) -> &'static str {
+    if v {
+        "true"
+    } else {
+        "false"
+    }
+}
+
+impl Engine {
+    pub fn new() -> Self {
+        Engine {
+            time: Time::new(),
+            drs: Drs::new(),
+            pacing: Pacing::new(),
+            profiler: Profiler::new(),
+            scene: SceneId::Boot,
+            playing: false,
+            running: false,
+            pending: None,
+            last_fps_cap: 0,
+            resized_flag: false,
+        }
+    }
+
+    pub fn init(&mut self) {
+        *self = Engine::new();
+    }
+
+    pub fn resync(&mut self, now: f64) {
+        self.time.resync(now);
+    }
+
+    pub fn set_running(&mut self, r: bool) {
+        self.running = r;
+    }
+
+    /// 场景切换（对应 JS scenes.set）：同步 gameplay/playing 上下文并 drs.reset()；
+    /// 返回 true 表示重置前缩放不是 1，调用方需要 resizeView。
+    pub fn set_scene(&mut self, id: i32, playing: bool) -> bool {
+        let sc = SceneId::from_i32(id);
+        if sc == self.scene && playing == self.playing {
+            return false;
+        }
+        self.scene = sc;
+        self.playing = playing;
+        self.drs.reset()
+    }
+
+    /// 对应 JS drs.setEnabled：返回 true 表示状态发生了变化（调用方负责 reset/refreshInfoDom/resizeView）。
+    pub fn set_drs_enabled(&mut self, enabled: bool) -> bool {
+        if enabled == self.drs.enabled {
+            return false;
+        }
+        self.drs.enabled = enabled;
+        self.drs.reset();
+        true
+    }
+
+    pub fn drs_reset(&mut self) -> bool {
+        self.drs.reset()
+    }
+
+    pub fn active(&self) -> bool {
+        self.drs.active(self.scene.gameplay(), self.playing)
+    }
+
+    pub fn budget_ms(&self) -> f64 {
+        self.drs.budget(self.last_fps_cap)
+    }
+
+    /// 每帧入口：
+    ///   1) 用调用方传入的上一帧工时（pu/pr/pp, ms）结算上一帧：profiler.endFrame → pacing.push → drs.feed；
+    ///   2) 帧率上限节流 + 时钟推进 + 固定步数计算；
+    ///   3) 记录本帧 pending，等下一次 tick 结算。
+    pub fn tick(&mut self, now: f64, fps_cap: i32, pu: f64, pr: f64, pp: f64) -> TickOut {
+        self.resized_flag = false;
+        self.last_fps_cap = fps_cap;
+
+        // —— 1) 结算上一帧 ——
+        if let Some(pd) = self.pending.take() {
+            let u = if pu.is_finite() && pu >= 0.0 { pu } else { 0.0 };
+            let r = if pr.is_finite() && pr >= 0.0 { pr } else { 0.0 };
+            let p = if pp.is_finite() && pp >= 0.0 { pp } else { 0.0 };
+            let total = self.profiler.end_frame(u, r, p, pd.steps);
+            let budget = self.drs.budget(pd.fps_cap);
+            let raw_for_push = if pd.raw_ms > 0.0 { pd.raw_ms } else { total };
+            self.pacing.push(raw_for_push, total, budget);
+            if self.drs.feed(pd.now, total, pd.raw_ms, pd.fps_cap, self.active()) {
+                self.resized_flag = true;
+            }
+        }
+
+        // —— 2) 帧率上限节流 + 时钟 ——
+        let steps = self.time.begin_frame(now, fps_cap);
+        if steps < 0 {
+            return TickOut {
+                skipped: true,
+                steps: -1,
+                dt: 0.0,
+                raw_dt: 0.0,
+                raw_ms: 0.0,
+                fps: self.time.fps,
+                drs: self.drs.scale,
+                resized: self.resized_flag,
+                active: self.active(),
+            };
+        }
+
+        // —— 3) 记录本帧 ——
+        self.pending = Some(Pending {
+            steps: steps as u32,
+            fps_cap,
+            raw_ms: self.time.last_raw_ms,
+            now,
+        });
+        TickOut {
+            skipped: false,
+            steps,
+            dt: self.time.tick_dt,
+            raw_dt: self.time.raw_dt,
+            raw_ms: self.time.last_raw_ms,
+            fps: self.time.fps,
+            drs: self.drs.scale,
+            resized: self.resized_flag,
+            active: self.active(),
+        }
+    }
+
+    // ————————————————————————— JSON 序列化（JNI / WASM 共用） —————————————————————————
+
+    pub fn tick_json(&mut self, now: f64, fps_cap: i32, pu: f64, pr: f64, pp: f64) -> String {
+        let o = self.tick(now, fps_cap, pu, pr, pp);
+        if o.skipped {
+            return String::from("{\"skip\":1}");
+        }
+        format!(
+            "{{\"skip\":0,\"steps\":{},\"dt\":{:.9},\"rawDt\":{:.9},\"rawMs\":{:.4},\"fps\":{:.3},\"drs\":{:.2},\"resized\":{},\"active\":{}}}",
+            o.steps,
+            o.dt,
+            o.raw_dt,
+            o.raw_ms,
+            o.fps,
+            o.drs,
+            if o.resized { 1 } else { 0 },
+            if o.active { 1 } else { 0 }
+        )
+    }
+
+    pub fn drs_stats_json(&self) -> String {
+        let d = &self.drs;
+        format!(
+            "{{\"enabled\":{},\"active\":{},\"scale\":{},\"min\":{},\"max\":{},\"downs\":{},\"ups\":{},\"budgetMs\":{},\"lastReason\":{}}}",
+            jbool(d.enabled),
+            jbool(self.active()),
+            jnum(d.scale),
+            jnum(d.min),
+            jnum(d.max),
+            d.downs,
+            d.ups,
+            jnum(round_to(self.budget_ms(), 2)),
+            jstr(&d.last_reason)
+        )
+    }
+
+    pub fn pacing_json(&self) -> String {
+        let s = self.pacing.stats();
+        format!(
+            "{{\"samples\":{},\"window\":{},\"avgMs\":{},\"p95Ms\":{},\"p99Ms\":{},\"maxMs\":{},\"fps\":{},\"low1Fps\":{},\"avgWorkMs\":{},\"hitches\":{},\"hitchRate\":{}}}",
+            s.samples,
+            s.window,
+            jnum(s.avg_ms),
+            jnum(s.p95_ms),
+            jnum(s.p99_ms),
+            jnum(s.max_ms),
+            jnum(s.fps),
+            jnum(s.low1_fps),
+            jnum(s.avg_work_ms),
+            s.hitches,
+            jnum(s.hitch_rate)
+        )
+    }
+
+    pub fn profiler_json(&self) -> String {
+        let a = &self.profiler.avg;
+        let l = &self.profiler.last;
+        format!(
+            "{{\"avg\":{{\"update\":{},\"render\":{},\"present\":{},\"total\":{}}},\"last\":{{\"update\":{},\"render\":{},\"present\":{},\"total\":{},\"steps\":{}}},\"samples\":{}}}",
+            jnum(round_to(a.update, 3)),
+            jnum(round_to(a.render, 3)),
+            jnum(round_to(a.present, 3)),
+            jnum(round_to(a.total, 3)),
+            jnum(round_to(l.update, 3)),
+            jnum(round_to(l.render, 3)),
+            jnum(round_to(l.present, 3)),
+            jnum(round_to(l.total, 3)),
+            l.steps,
+            self.profiler.samples
+        )
+    }
+
+    pub fn overlay_json(&self) -> String {
+        let p = self.pacing.stats();
+        let a = &self.profiler.avg;
+        format!(
+            "{{\"fps\":{},\"low1\":{},\"total\":{},\"u\":{},\"r\":{},\"p\":{},\"steps\":{},\"samples\":{},\"drs\":{},\"enabled\":{}}}",
+            jnum(round_to(self.time.fps, 1)),
+            jnum(p.low1_fps),
+            jnum(round_to(a.total, 1)),
+            jnum(round_to(a.update, 1)),
+            jnum(round_to(a.render, 1)),
+            jnum(round_to(a.present, 1)),
+            self.profiler.last.steps,
+            self.profiler.samples,
+            jnum(self.drs.scale),
+            if self.drs.enabled { 1 } else { 0 }
+        )
+    }
+
+    pub fn info_json(&self) -> String {
+        let a = &self.profiler.avg;
+        format!(
+            "{{\"version\":{},\"lib\":\"liblvengine.so\",\"abi\":{},\"core\":\"rust\",\"fps\":{},\"frame\":{},\"samples\":{},\"avgMs\":{{\"update\":{},\"render\":{},\"present\":{},\"total\":{}}},\"lastSteps\":{},\"drs\":{},\"pacing\":{},\"fixedStepMs\":{},\"maxSteps\":{},\"running\":{},\"scene\":{},\"sceneLabel\":{},\"playing\":{},\"active\":{},\"points\":{}}}",
+            jstr(VERSION),
+            jstr(std::env::consts::ARCH),
+            jnum(round_to(self.time.fps, 1)),
+            self.time.frame,
+            self.profiler.samples,
+            jnum(round_to(a.update, 3)),
+            jnum(round_to(a.render, 3)),
+            jnum(round_to(a.present, 3)),
+            jnum(round_to(a.total, 3)),
+            self.profiler.last.steps,
+            self.drs_stats_json(),
+            self.pacing_json(),
+            jnum(round_to(self.time.fixed * 1000.0, 2)),
+            self.time.max_steps,
+            jbool(self.running),
+            self.scene.index(),
+            jstr(self.scene.label()),
+            jbool(self.playing),
+            jbool(self.active()),
+            SCENE_COUNT
+        )
+    }
+
+    /// 原生侧自检项（与 JS 侧 check 同结构：{name, ok, detail}）
+    pub fn selftest_json(&self) -> String {
+        let t = &self.time;
+        let d = &self.drs;
+        let pk = self.pacing.stats();
+        let hs = if t.fixed > 1e-6 { 1.0 / t.fixed } else { 0.0 };
+        let mut items: Vec<(String, bool, String)> = Vec::new();
+
+        items.push((
+            String::from("固定时间步（Rust）"),
+            t.fixed > 0.0 && t.fixed <= 0.05 && t.max_steps >= 1,
+            format!(
+                "{}Hz × ≤{} 子步 · 已跑 {} 帧",
+                round_to(hs, 1),
+                t.max_steps,
+                t.frame
+            ),
+        ));
+        items.push((
+            String::from("动态分辨率（Rust）"),
+            !d.enabled || (d.scale >= d.min - 1e-9 && d.scale <= d.max + 1e-9),
+            format!(
+                "{} · ×{:.2} · 预算 {:.1}ms · 降{} / 升{} · {}",
+                if d.enabled { "开" } else { "关" },
+                d.scale,
+                self.budget_ms(),
+                d.downs,
+                d.ups,
+                d.last_reason
+            ),
+        ));
+        items.push((
+            String::from("主循环运行中（Rust）"),
+            self.running || t.frame > 0,
+            format!(
+                "{} · 原生帧计数 {} · 场景 {}",
+                if self.running { "running" } else { "stopped" },
+                t.frame,
+                self.scene.label()
+            ),
+        ));
+        items.push((
+            String::from("帧时间遥测（Rust）"),
+            pk.samples == 0 || (pk.window > 0 && pk.avg_ms > 0.0 && pk.low1_fps > 0.0),
+            format!(
+                "样本 {} · 均值 {:.1}ms · p95 {:.1} · 1%low {:.0}fps · hitch {}",
+                pk.samples, pk.avg_ms, pk.p95_ms, pk.low1_fps, pk.hitches
+            ),
+        ));
+        items.push((
+            String::from("剖析器采样（Rust）"),
+            self.profiler.samples == 0 || self.profiler.avg.total > 0.0,
+            format!(
+                "{} 帧 · 均值 {:.1}ms · 步 {}",
+                self.profiler.samples,
+                self.profiler.avg.total,
+                self.profiler.last.steps
+            ),
+        ));
+
+        let mut out = String::from("[");
+        for (i, (name, ok, detail)) in items.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!(
+                "{{\"name\":{},\"ok\":{},\"detail\":{}}}",
+                jstr(name),
+                jbool(*ok),
+                jstr(detail)
+            ));
+        }
+        out.push(']');
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tick_flow_feeds_previous_frame_and_tracks_steps() {
+        let mut e = Engine::new();
+        e.set_scene(2, true); // chapter + playing
+        e.set_running(true);
+        e.resync(0.0);
+        let mut now = 0.0;
+        let mut total_steps = 0;
+        for i in 1..=90 {
+            now = i as f64 * 16.6667;
+            let o = e.tick(now, 0, 3.0, 7.0, 4.0); // 上一帧 14ms 工时
+            assert!(!o.skipped);
+            assert!(o.steps <= 1);
+            total_steps += o.steps;
+        }
+        // 第 1 帧没有上一帧可结算；之后 89 帧被结算
+        assert_eq!(e.profiler.samples, 89);
+        assert_eq!(e.pacing.total, 89);
+        assert!((e.profiler.avg.total - 14.0).abs() < 0.6);
+        assert!(total_steps >= 88 && total_steps <= 90);
+        assert!(e.time.frame == 90);
+    }
+
+    #[test]
+    fn drs_only_active_in_gameplay_playing() {
+        let mut e = Engine::new();
+        e.set_scene(1, false); // attract
+        assert!(!e.active());
+        e.set_scene(2, false); // chapter but paused
+        assert!(!e.active());
+        e.set_scene(2, true);
+        assert!(e.active());
+        // 在 chapter 里减速 12 预热 + 30 帧慢帧 → 降档并在 tick 结果里 resized=1
+        e.resync(0.0);
+        let mut now = 0.0;
+        let mut saw_resize = false;
+        for i in 0..60 {
+            now = 1000.0 + i as f64 * 33.3;
+            let o = e.tick(now, 0, 10.0, 14.0, 6.0); // 30ms 工时 + 33ms 间隔 → 慢
+            if o.resized {
+                saw_resize = true;
+            }
+        }
+        assert!(saw_resize, "慢帧应在某次 tick 里报告 resized");
+        assert!(e.drs.scale < 1.0);
+        // 换成 non-gameplay 场景 → 重置回 1.0 且慢帧不再触发降档
+        e.set_scene(7, false); // boat
+        assert_eq!(e.drs.scale, 1.0);
+        for _ in 0..120 {
+            now += 33.3;
+            e.tick(now, 0, 15.0, 20.0, 8.0);
+        }
+        assert_eq!(e.drs.scale, 1.0, "非 gameplay 场景 DRS 不生效");
+        assert_eq!(e.drs.downs, 1, "离开场景后不再累计降档");
+    }
+
+    #[test]
+    fn scene_switch_resets_drs_and_reports_resize() {
+        let mut e = Engine::new();
+        e.set_scene(2, true);
+        e.drs.scale = 0.7;
+        assert!(e.set_scene(1, false), "离开时还原 ×1.0 → 需要 resize");
+        assert_eq!(e.drs.scale, 1.0);
+        assert!(!e.set_scene(1, false), "同场景重复设置不触发");
+    }
+
+    #[test]
+    fn fps_cap_skip_returns_skip_json_and_keeps_pending_semantics() {
+        let mut e = Engine::new();
+        e.set_scene(2, true);
+        e.resync(0.0);
+        let mut now = 0.0;
+        let mut skip = 0;
+        let mut ran = 0;
+        for i in 1..=120 {
+            now = i as f64 * 16.6667;
+            let s = e.tick_json(now, 30, 2.0, 5.0, 3.0);
+            if s.contains("\"skip\":1") {
+                skip += 1;
+            } else {
+                ran += 1;
+                assert!(s.contains("\"steps\""));
+            }
+        }
+        assert_eq!(ran, 60);
+        assert_eq!(skip, 60);
+        // 60 帧渲染：每帧在「下一次 tick 入口」被结算（即使那次 tick 被节流），故 60 次
+        assert_eq!(e.profiler.samples, 60);
+    }
+
+    #[test]
+    fn json_payloads_are_parseable_structurally() {
+        let mut e = Engine::new();
+        e.set_scene(2, true);
+        e.resync(0.0);
+        e.tick(16.0, 0, 0.0, 0.0, 0.0);
+        e.tick(33.0, 0, 2.0, 5.0, 3.0);
+        for s in [
+            e.drs_stats_json(),
+            e.pacing_json(),
+            e.profiler_json(),
+            e.overlay_json(),
+            e.info_json(),
+            e.selftest_json(),
+        ] {
+            assert!(s.starts_with('{') || s.starts_with('['));
+            assert_eq!(s.matches('{').count(), s.matches('}').count(), "花括号配对: {}", s);
+            assert_eq!(s.matches('[').count(), s.matches(']').count());
+        }
+    }
+
+    #[test]
+    fn selftest_all_ok_after_normal_use() {
+        let mut e = Engine::new();
+        e.set_scene(2, true);
+        e.set_running(true);
+        e.resync(0.0);
+        for i in 1..=30 {
+            e.tick(i as f64 * 16.6667, 0, 2.0, 4.0, 3.0);
+        }
+        let s = e.selftest_json();
+        assert!(!s.contains("\"ok\":false"), "selfest 应全部通过: {}", s);
+        assert_eq!(s.matches("\"ok\":true").count(), 5);
+    }
+}

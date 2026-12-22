@@ -1,0 +1,145 @@
+package com.lambvespers.game;
+
+import android.webkit.JavascriptInterface;
+
+/**
+ * LVEngine Rust 原生内核的 JS 桥（v1.3.0）
+ *
+ * 链路：WebView JS（window.LVNative） → 本类 @JavascriptInterface 方法 → JNI（liblvengine.so，Rust 实现）
+ *
+ * · 每帧只做 1 次桥调用：tick(now, fpsCap, prevU, prevR, prevP) → 返回紧凑 JSON
+ *   （固定时间步时钟 / 帧率上限节流 / 动态分辨率 DRS 状态机 / 帧时间遥测 / 剖析器都在 Rust 里跑）
+ * · 其余（drsStats / pacing / profiler / overlay / selftest / info）只在面板、调试或自检时按需调用
+ * · liblvengine.so 加载失败（缺对应 ABI 等）时 ok() 返回 false，网页自动回退到 JS 版引擎，不影响游玩
+ */
+public final class LVNativeBridge {
+
+    private static final boolean LOADED;
+
+    static {
+        boolean ok = false;
+        try {
+            System.loadLibrary("lvengine");
+            ok = true;
+        } catch (Throwable t) {
+            ok = false;
+        }
+        LOADED = ok;
+    }
+
+    /** 原生库是否可用（供原生代码/日志查询） */
+    public static boolean isLoaded() {
+        return LOADED;
+    }
+
+    // ---------------------------------------------------------------- @JavascriptInterface（window.LVNative）
+
+    @JavascriptInterface
+    public boolean ok() {
+        return LOADED;
+    }
+
+    @JavascriptInterface
+    public String version() {
+        return LOADED ? nativeVersion() : "";
+    }
+
+    @JavascriptInterface
+    public void init() {
+        if (LOADED) nativeInit();
+    }
+
+    @JavascriptInterface
+    public void resync(double nowMs) {
+        if (LOADED) nativeResync(nowMs);
+    }
+
+    @JavascriptInterface
+    public void setRunning(boolean running) {
+        if (LOADED) nativeSetRunning(running ? 1 : 0);
+    }
+
+    /** 场景切换：返回 1 表示 DRS 被重置且需要 resizeView */
+    @JavascriptInterface
+    public int setScene(int sceneId, boolean playing) {
+        return LOADED ? nativeSetScene(sceneId, playing ? 1 : 0) : 0;
+    }
+
+    /** 开关动态分辨率：返回 1 表示状态发生变化 */
+    @JavascriptInterface
+    public int setDrs(boolean enabled) {
+        return LOADED ? nativeSetDrs(enabled ? 1 : 0) : 0;
+    }
+
+    /** 重置 DRS 档位：返回 1 表示需要 resizeView */
+    @JavascriptInterface
+    public int drsReset() {
+        return LOADED ? nativeDrsReset() : 0;
+    }
+
+    /** 每帧一次：结算上一帧工时 + 推进时钟 + 固定步数 + 节流；返回 JSON（skip=1 表示本帧被帧率上限跳过） */
+    @JavascriptInterface
+    public String tick(double nowMs, int fpsCap, double prevU, double prevR, double prevP) {
+        return LOADED ? nativeTick(nowMs, fpsCap, prevU, prevR, prevP) : "";
+    }
+
+    @JavascriptInterface
+    public String drsStats() {
+        return LOADED ? nativeDrsStats() : "{}";
+    }
+
+    @JavascriptInterface
+    public String pacing() {
+        return LOADED ? nativePacing() : "{}";
+    }
+
+    @JavascriptInterface
+    public String profiler() {
+        return LOADED ? nativeProfiler() : "{}";
+    }
+
+    @JavascriptInterface
+    public String overlay() {
+        return LOADED ? nativeOverlay() : "{}";
+    }
+
+    @JavascriptInterface
+    public String selftest() {
+        return LOADED ? nativeSelftest() : "[]";
+    }
+
+    @JavascriptInterface
+    public String info() {
+        return LOADED ? nativeInfo() : "{}";
+    }
+
+    // ---------------------------------------------------------------- JNI（Rust: rust/lvengine/src/jni_api.rs）
+
+    private static native String nativeVersion();
+
+    private static native void nativeInit();
+
+    private static native void nativeResync(double nowMs);
+
+    private static native void nativeSetRunning(int running);
+
+    private static native int nativeSetScene(int sceneId, int playing);
+
+    private static native int nativeSetDrs(int enabled);
+
+    private static native int nativeDrsReset();
+
+    private static native String nativeTick(double nowMs, int fpsCap, double prevU, double prevR, double prevP);
+
+    private static native String nativeDrsStats();
+
+    private static native String nativePacing();
+
+    private static native String nativeProfiler();
+
+    private static native String nativeOverlay();
+
+    private static native String nativeSelftest();
+
+    private static native String nativeInfo();
+}
