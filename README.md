@@ -3,8 +3,8 @@
 复古邪典（cult）俯视角射击小游戏 —— 单文件 HTML5 游戏（自研引擎 **LVEngine** 驱动）+ 原生 Android 在线壳 APK。
 
 - 🎮 **在线试玩（GitHub Pages）**：<https://qwertyuio12378.github.io/lamb-vespers/>
-- 📱 **安卓 APK 下载**：[`apk/lamb-vespers-v1.3.3.apk`](apk/lamb-vespers-v1.3.3.apk)（约 1.3 MB，含 Rust 原生引擎 `liblvengine.so`，也可在 [Releases](../../releases) 页面下载）
-- 🔗 **APK 直链**：<https://qwertyuio12378.github.io/lamb-vespers/apk/lamb-vespers-v1.3.3.apk>
+- 📱 **安卓 APK 下载**：[`apk/lamb-vespers-v1.3.4.apk`](apk/lamb-vespers-v1.3.4.apk)（约 1.3 MB，含 Rust 原生引擎 `liblvengine.so`，也可在 [Releases](../../releases) 页面下载）
+- 🔗 **APK 直链**：<https://qwertyuio12378.github.io/lamb-vespers/apk/lamb-vespers-v1.3.4.apk>
 
 ![icon](android/design/icon-512.png)
 
@@ -22,16 +22,16 @@
 
 | 子系统 | 说明 |
 | --- | --- |
-| Kernel | 模块注册表（`LVEngine.define/get`）、事件总线（`on/off/emit`，场景切换会广播 `scene:change`）、健康自检 `LVEngine.selftest()`、全局单例 `window.LVEngine`（v1.3.3）。`LVEngine.core` 标明内核：可用时恒为 `rust`（`LVEngine.nativeKind` = `jni` / `wasm` 标明载体），没有任何原生内核可用时是 `none`（引擎不启动，只显示提示层） |
+| Kernel | 模块注册表（`LVEngine.define/get`）、事件总线（`on/off/emit`，场景切换会广播 `scene:change`）、健康自检 `LVEngine.selftest()`、全局单例 `window.LVEngine`（v1.3.4）。`LVEngine.core` 标明内核：可用时恒为 `rust`（`LVEngine.nativeKind` = `jni` / `wasm` 标明载体），没有任何原生内核可用时是 `none`（引擎不启动，只显示提示层） |
 | Time / Loop | 固定时间步 **1/60 s**（每帧最多 4 个逻辑子步（持续低帧、平滑帧间隔 > 28ms 时自适应降到最多 2 步，防「帧慢→多补 update→更慢」螺旋），追不上就丢弃积压防止螺旋卡顿）+ 引擎级帧率上限**截止时刻累加器**（45 / 120 这类非整除上限也能贴合平均帧率）+ 切后台回前台自动重同步时钟；逻辑、渲染、合成三阶段分别计时 |
 | Scenes | 场景管理器：`attract`（大厅/序幕）、`chapter`、`base`、`road`、`interior`、`paused`、`boat`（晨星号离港）、`evac3d`（第一人称撤离）、`dead`、`over`，随游戏状态自动同步并触发 enter/exit 事件；**场景级内部分辨率 `renderScale` + 像素预算 `pixelBudget`**（大厅序幕：`renderScale 0.85` 且总像素预算 64 万，1440×900→0.70×、1920×1080→0.56×；切场景自动触发 `resizeView()` 并恢复） |
 | DRS | **动态分辨率缩放**：只对游戏场景（`gameplay:true` 且游玩中）生效，每 30 帧结算一个窗口——JS 工时 > 预算×0.92，或帧间隔 > 预算×1.25，或窗口内掉帧（帧间隔 > 预算×1.25 的帧）≥ 3 帧时，内部分辨率 **-0.08**（冷却 900ms）；工时 < 预算×0.45 且帧间隔 < 预算×1.05 连续 2 个窗口时 **+0.04**（冷却 3500ms，且 15 秒内连续下调会让所需连续快窗口数翻倍：2→4→8…上限 480，防抖动）；范围 0.55×～1.0×，预算 = 1000 / min(帧率上限, 60)；切场景 / 复位后的头 12 帧为预热期（地图烘焙、后期层重烤）不参与结算；切场景 / 改画质 / 改帧率自动复位 1×；`LVEngine.drs.stats()` 可查当前系数与升降次数 |
 | Renderer | 双后端合成器，`auto` 自动选择：**WebGL 后端**（`#lvStage` 整屏片元着色器：色散 / 扫描线 / 滚动亮带 / 动态胶片颗粒 / 划痕 / 暗角 / S 形调色 / 受伤红屏 / 酸液绿屏，`texSubImage2D` 纹理复用上传）；**Canvas2D 后端**（预烘焙离屏后期层按设备像素 1:1 直贴 + 双噪声帧交替，替掉原来 4 层 DOM `mix-blend-mode` 混合特效，检测到 SwiftShader 等软件渲染或 WebGL 不可用时自动选用）；撤离过场的“只留扫描线”后期由场景管理器 `scanOnly` 驱动 |
 | Profiler | update / render / present 分阶段 EMA 耗时、FPS、当前场景缩放（`sceneScale`）；**帧时间遥测**（最近 180 帧环形缓冲：均值 / p95 / p99 / 1% low / 卡顿次数）；`LVEngine.profiler.overlay(true)` 或 `LV_DEBUG.engineOverlay()` 打开性能浮层；`LV_DEBUG.engine()` 查看快照 |
 | Pool | 通用对象池（`acquire/release/stats`） |
-| **Native（v1.3.3，Rust 原生内核 · 唯一内核实现）** | 内核（固定时间步时钟 / 帧率上限节流 / DRS 动态分辨率状态机 / 帧时间遥测 pacing / Profiler 采样 / 场景上下文）**只有一份 Rust 实现**（`rust/lvengine`），`engine.js` 里**不再有任何 JS 引擎实现/回退**：`drs.feed`、`time._sample`、`loop._tickJs`、`profiler.endFrame` 已全部删除。两种载体跑的是同一份 Rust 代码、同一个 JSON 协议：**Android APK** → `window.LVNative`（`LVNativeBridge` JNI）→ `liblvengine.so`；**浏览器 / 网页版** → `index.html` 里内嵌的 `<script id="lvWasm">`（`lvengine.wasm` 的 base64，同步 `new WebAssembly.Module/Instance` 实例化），接口与 JNI 桥同名同参。两者都不可用（WebAssembly 被禁用且无 `window.LVNative`，或原生内核运行中抛异常）→ `LVEngine.available=false` / `core=halted`：**不启动引擎、不出帧、不兜底**，全屏提示层 `#lvEngGate`（「LVENGINE · RUST CORE REQUIRED / 引擎内核未启动」）。JS 侧只剩渲染（Canvas2D / WebGL）、DOM、音频与逐帧调用原生 `tick()` 的薄胶水层 |
+| **Native（Rust 原生内核 · 唯一内核实现）** | 内核（固定时间步时钟 / 帧率上限节流 / DRS 动态分辨率状态机 / 帧时间遥测 pacing / Profiler 采样 / 场景上下文）**只有一份 Rust 实现**（`rust/lvengine`），`engine.js` 里**不再有任何 JS 引擎实现/回退**：`drs.feed`、`time._sample`、`loop._tickJs`、`profiler.endFrame` 已全部删除。两种载体跑的是同一份 Rust 代码、同一个 JSON 协议：**Android APK** → `window.LVNative`（`LVNativeBridge` JNI）→ `liblvengine.so`；**浏览器 / 网页版** → `index.html` 里内嵌的 `<script id="lvWasm">`（`lvengine.wasm` 的 base64，同步 `new WebAssembly.Module/Instance` 实例化），接口与 JNI 桥同名同参。两者都不可用（WebAssembly 被禁用且无 `window.LVNative`，或原生内核运行中抛异常）→ `LVEngine.available=false` / `core=halted`：**不启动引擎、不出帧、不兜底**，全屏提示层 `#lvEngGate`（「LVENGINE · RUST CORE REQUIRED / 引擎内核未启动」）。JS 侧只剩渲染（Canvas2D / WebGL）、DOM、音频与逐帧调用原生 `tick()` 的薄胶水层 |
 
-### Rust 原生内核（`rust/lvengine`，v1.3.3）
+### Rust 原生内核（`rust/lvengine`，v1.3.4）
 
 | 模块 | 说明 |
 | --- | --- |
@@ -46,8 +46,8 @@
 
 - JNI 桥：`android/app/src/main/java/com/lambvespers/game/LVNativeBridge.java`（`@JavascriptInterface`：`ok/version/init/resync/setRunning/setScene/setDrs/drsReset/tick/drsStats/pacing/profiler/overlay/selftest/info`），`MainActivity` 在 `loadUrl` 之前 `addJavascriptInterface(new LVNativeBridge(), "LVNative")`
 - 产物：`jniLibs/arm64-v8a/liblvengine.so`（~355 KB）、`jniLibs/armeabi-v7a/liblvengine.so`（~250 KB），仅依赖 `libc.so / libdl.so`，`-Wl,-z,max-page-size=16384`（16 KB 页对齐）；另有 `rust/lvengine.wasm`（`bash rust/build_wasm.sh` 生成，~70 KB，base64 后内嵌 `index.html`，APK 与网页用同一份）
-- `info()` 的 `native` 字段：`{ kind: jni|wasm, version: 1.3.3, abi, lib: liblvengine.so|lvengine.wasm }`（内核 JSON `info_json` 自报 `kind/lib/abi`）
-- 设置面板「引擎信息」显示 `原生内核：Rust liblvengine.so v1.3.3`（APK）/ `原生内核：Rust lvengine.wasm（内嵌） v1.3.3`（网页）；性能浮层前缀 `Rust核`；`LVEngine.selftest()` 共 12 项，其中 6 项来自原生侧（固定时间步（Rust）/ 动态分辨率（Rust）/ 主循环运行中（Rust）/ 帧时间遥测（Rust）/ 剖析器采样（Rust）/ 原生内核（Rust））
+- `info()` 的 `native` 字段：`{ kind: jni|wasm, version: 1.3.4, abi, lib: liblvengine.so|lvengine.wasm }`（内核 JSON `info_json` 自报 `kind/lib/abi`）
+- 设置面板「引擎信息」显示 `原生内核：Rust liblvengine.so v1.3.4`（APK）/ `原生内核：Rust lvengine.wasm（内嵌） v1.3.4`（网页）；性能浮层前缀 `Rust核`；`LVEngine.selftest()` 共 12 项，其中 6 项来自原生侧（固定时间步（Rust）/ 动态分辨率（Rust）/ 主循环运行中（Rust）/ 帧时间遥测（Rust）/ 剖析器采样（Rust）/ 原生内核（Rust））
 - **v1.3.2 渲染后端策略**：`chooseBackend()` 的 `auto` 判定顺序 = 软件 GL → 2D；有 `lvAuto2d` 学习记忆 → 2D；触屏/移动设备 → 2D；否则 WebGL。看门狗 `renderer.autoWatch = { win: 50, fpsMin: 40, slowNeed: 2, ... }`（仅在 `preferred='auto'` 且当前 WebGL 时工作；触发后 `renderer.autoFallback2d()` → teardown + 2D 重建 + `drs.reset()` + 写 `lvAuto2d=1` + 广播 `renderer:backend{backend:'canvas2d', mode:'auto', auto2d:true}`）；`renderer.stats()` 新增 `auto2d / autoLearned2d / touchDevice / autoLastFps / glStage`；`renderer.auto2dReason()` 的原因文案显示在设置面板「引擎信息」里。WebGL 后处理：`#lvStage` 尺寸 = `_glSize()`（CSS 像素；高清画质 `min(1.5, view.dpr)` 倍），纹理 `_texW×_texH` 仍 = 主画布设备像素；片元着色器用 `uNoise`（64×64 噪声纹理）替代 `hash()`，`uBand / uNt / uScr` 由 CPU 每帧经 uniform 传入，色散仅「高清」开启。
 - 单测：`cd rust/lvengine && cargo test`（30 项：时间 / DRS / pacing / profiler / 场景 / 引擎状态机 / JSON 结构）
 
@@ -69,7 +69,7 @@
 | 项目 | 说明 |
 | --- | --- |
 | 包名 | `com.lambvespers.game` |
-| 版本 | v1.3.3（versionCode 9） |
+| 版本 | v1.3.4（versionCode 10） |
 | 兼容 | Android 7.0+（minSdk 24），targetSdk 34 |
 | 体积 | 约 1.3 MB（内嵌完整游戏（含内嵌 wasm 内核）+ `liblvengine.so` × 2 ABI） |
 | 签名 | `android/keystore/lamb-vespers.jks`（alias / storepass / keypass 均为 `lambvespers`） |
@@ -94,7 +94,7 @@
 bash rust/build_wasm.sh               # 构建 lvengine.wasm（rust/lvengine.wasm，内嵌网页版内核用；build.py 打包 index.html 时需要）
 bash rust/build_android.sh            # 交叉编译 Rust 内核 → android/app/src/main/jniLibs/<abi>/liblvengine.so
 cd rust/lvengine && cargo test        # （可选）宿主单测
-cd ../.. && ANDROID_HOME=/path/to/android-sdk VERSION_NAME=1.3.3 VERSION_CODE=9 bash android/tools/build_apk.sh
+cd ../.. && ANDROID_HOME=/path/to/android-sdk VERSION_NAME=1.3.4 VERSION_CODE=10 bash android/tools/build_apk.sh
 # 带 .so 一起打进 APK（lib/<abi>/liblvengine.so，不压缩存储 + zipalign -p 对齐）
 ```
 
@@ -137,6 +137,8 @@ ANDROID_HOME=/path/to/android-sdk bash android/tools/build_apk.sh
 ```
 
 ## 版本
+
+- **v1.3.4（APK v1.3.4 · versionCode 10）**：**移动掉帧专项优化（针对「移动时帧率不到 20」）**。在 headless Chromium 里用 CPU×6 降速 + 逐函数计时/CDP 采样找出移动路径上的真实热点后逐项处理：① **实体碰撞粗筛**：`resolveEntity` 先用圆-矩形包围盒内联判交，再把窄相位交给 `hitRectPad`（语义与旧版逐项相同，测试与全量实体行为回归通过）；② **合图流场改有界 BFS**：`computeFlow` 在合图（基地/外环/港区/公路/大桥）只展开玩家周围 56 格（≈1790px，超出范围的羔羊沿用直流/巡逻，不寻路），`updateFlow` 改「累计位移 > 88px 或 0.16s」才重算——单次 17.9ms → 0.9ms；③ **远距离羔羊休眠**：合图里未警觉、非 boss、非任务目标且距玩家 > 1600px 的羔羊跳过逐帧 AI/碰撞（走近、被打或警觉立即唤醒）；④ **外环地块烘焙减负**：`RIM_TILE` 512 → 256（画布像素=世界像素，清晰度不变）单块成本降到约 1/4，缓存上限 58→120、预取门槛 50→100 且节流 ≥400ms 一块，消除 40ms+ 的烘焙尖峰；⑤ **滚动背景缓存**：新增 `hubBgCache / _hubBgPaintRect / drawWorldBgCached`，把视口 + 64px pad 的静态背景（合图地面/水域/道路与章节底图）合成到设备像素双画布，每帧 1:1 直贴；镜头走出 pad 时把旧缓存 1:1 平移拷到另一张画布再只重画四条边带（带世界原点回算，对拍逐像素 diff=0）；⑥ **静态碰撞均匀网格**：`solidStaticPad / solidStaticNoWallsPad` 从逐次扫 529 个碰撞体改为 160px 网格查表（`buildNav()` 重建；pad>40 回退全量），`pathClear / hasLOS / mindSteer` 同步受益（随机 6000 点 × 7 种 pad 与全量扫描逐点等价，0 差异）；⑦ **Rust `drs.rs` 低帧快速响应**：窗口由「满 30 帧」改为「30 帧或累计 ≥420ms 且 ≥8 帧即结算」，严重帧（间隔 >1.9× 预算或工时 >1.5× 预算）直接降 0.14、冷却 260ms，`lastReason` 标「/ 严重」；新增单测 `low_fps_drops_fast_with_time_window`（Rust 31 项）。实测（headless SwiftShader，CPU×6 降速，844×390 dpr2，自动档）移动时：基地中心 17.0→45.8fps、北外环 56.0、港区 38.5→40.0、东公路 60.0、南海面 60.0、西外环 42.2→51.8、第一幕 23.2→45.8、第二幕 27.5→34.2 fps；`drawHubBackground` 9.5→0.6ms/帧、`updateEnemy` 0.75ms/帧、`computeFlow` 0.9ms/次。
 
 - **v1.3.3（APK v1.3.3 · versionCode 9）**：**修复「全四幕通关后仍显示旧大厅（进度 0/4 · 各章未通关）」**。根因：`#menu` 静态模板默认可见，且 `closeHowto / closeSettings / ESC(intro)` 三处直接 `showOnly('menu')` 绕过 `showMenu()` 的「已进基地直接回基地」守卫与 `updateChapterSelect()` 刷新；一旦初始化有一步异常，未经刷新的静态 0/4 模板（各章「未通关 ▶」）就会留在屏幕上。修复：① `body.html` 的 `#menu` 默认 `hidden`，只有脚本按真实存档刷新完章节选择后才由 `showMenu()` 显示（静态模板永不露出）；② 三处绕过统一改走 `showMenu()`（已解锁基地直接 `startBase`，未解锁则刷新进度后再显示大厅）；③ **存档自愈**：`loadSave()` 里只要 `cleared[1..4]` 全真就视为已抵达基地（`baseUnlocked=true`）并写回 localStorage，`showMenu()/initUI()` 也按 `baseUnlocked || allChaptersCleared()` 判定；④ `initUI()` 各步 try/catch 隔离、`updateChapterSelect()` 必执行，`startBase` 异常时退回「已刷新过的大厅」；⑤ 设置面板 ESC 关闭不再限 `appState==='paused'`（大厅里从设置返回也生效）；⑥ 新增 `window.__lvBootErrs / __lvBootOk` 与 `LV_DEBUG.bootReport()` 启动自检。验证：新写 `test_133_lobby` 33 项（全新存档 02~04 显示 🔒 未解锁；`baseUnlocked:false` / 缺字段旧存档直接进基地并写回 true；手册 / 设置 / ESC intro 三处绕过不再回静态大厅；`startBase` 抛错回退已刷新大厅并记录错误）；`diag_save` / `probe_engine5` / `probe_engine4` / `probe_native` / `probe_engine2` / `probe65` / `t33` / APK 资产端到端全过；Rust 单测 30 项。
 - **v1.3.2（APK v1.3.2 · versionCode 8）**：**移动端掉帧修复（「移动时连 20 帧都不到」）**。① **`auto` 后端策略**（`chooseBackend`）：触屏/移动设备在 `auto` 下默认走 **Canvas2D**（WebGL 后处理每帧要把 2D 主画布 `texSubImage2D` 上传成纹理，Android WebView 上很多机型是同步读回 GPU→CPU→GPU，帧率会被拖到 20 以下）；桌面软件渲染仍 2D、桌面硬件 GL 保持 WebGL；设置里手动选 `WebGL` 始终生效。② **auto 看门狗**（`loop._tickNative` + `renderer.autoFallback2d`）：`auto` 且当前 WebGL 时，游玩中每 50 帧按真实帧到帧间隔结算 fps，连续 2 个窗口 < 40 → 自动落到 Canvas2D + `drs.reset()`，写 `localStorage.lvAuto2d=1` 记住（下次启动直接 2D）；显式 `gl`/`2d` 时看门狗不动作，帧率达标也不误切。③ **WebGL 后处理减负**：`#lvStage` 从设备像素改为 **CSS 像素**（高清最多 1.5×，全屏片元开销按 dpr² 下降，`uDpr = stage.width/view.w`）；片元着色器**去掉全部逐像素 `sin()` 哈希** —— 颗粒改采样 64×64 噪声纹理（`NEAREST+REPEAT`），亮带位置 `uBand`、颗粒换帧序号 `uNt`、随机闪痕 `uScr` 全在 CPU 每帧算好传 uniform；色散（3 次采样）只在「高清」开启。④ **Rust `time.rs` 自适应步数上限**：平滑帧间隔 > 28ms（≈36fps 以下）时单帧最多补 2 步（原 3 步），防低端机螺旋掉帧，新增单测 `slow_frames_cap_catchup_steps`（共 30 项）。另：Canvas2D 滚动亮带改预烘焙 4×64 渐变条带 `drawImage` 拉伸，省掉每帧 `createLinearGradient` + 全宽渐变栅格化。验证：Rust 30 项单测；`probe_engine5`（新，24 项：桌面 auto · 强制 GL 新着色器无报错 stage=CSS/纹理=设备像素 · 触屏 auto→2D · 看门狗触发+事件 · 学习记忆跨重载 · 显式 gl 不触发 · 帧率达标不误切）全过；`probe_engine4`（31 项）、`probe_native`（30 项）、`probe_engine2`、`probe65`、`t33` 全过；APK 资产端到端 `chk132` + 静态校验（badging 1.3.2/8、双 ABI `.so` 14 符号 Stored、zipalign、assets md5 与 index.html 一致）。性能（SwiftShader 软渲染）：WebGL 章节 idle 40→59.3fps、move 53.2fps@×0.76→**60.4fps@×1.0**；Canvas2D 路径与 CPU×7 降速 44.6fps 与 v1.3.1 持平无回退。

@@ -1,6 +1,7 @@
 //! DRS 动态分辨率缩放器（Dynamic Resolution Scaler）
-//! 三判据（单帧工时 / 帧间隔 / 掉帧计数）按 30 帧窗口聚合：
-//!   · 慢：work > 预算×0.92 或 interval > 预算×1.25 或 掉帧≥3  → 降一档（-0.08）
+//! 三判据（单帧工时 / 帧间隔 / 掉帧计数）按 30 帧窗口聚合（v1.3.4 起：窗口累计到 420ms 且 ≥8 帧也提前结算，
+//! 低帧率时不必苦等 30 帧——20fps 下旧逻辑一窗要 1.5s，掉到 0.55 要 9 秒以上）：
+//!   · 慢：work > 预算×0.92 或 interval > 预算×1.25 或 掉帧≥3  → 降一档（-0.08；严重卡顿时 -0.14 且冷却缩到 260ms）
 //!   · 快：work < 预算×0.45 且 interval < 预算×1.05 连续 2 窗 → 升一档（+0.04）
 //! 带预热、升降冷却、降档冷却回退（连续降档时升级所需窗口翻倍，最多 480 帧）。
 //! 与 src/engine.js 的 LVEngine.drs 状态机保持一致。
@@ -26,11 +27,21 @@ pub struct Drs {
     pub cooldown_up: f64,
     pub up_backoff_ms: f64,
     pub up_streak_max: u32,
+    /// 窗口最长时长（ms）：累计帧间隔达到它就提前结算（不再死等 30 帧）——v1.3.4
+    pub window_ms: f64,
+    /// 窗口最少帧数（提前结算的下限，避免 1~2 帧抖动就触发降档）
+    pub window_min_n: u32,
+    /// 严重卡顿判据：帧间隔 > 预算×severe_interval 或 工时 > 预算×severe_work → 大步降档 + 短冷却 ——v1.3.4
+    pub severe_interval: f64,
+    pub severe_work: f64,
+    pub down_step_severe: f64,
+    pub cooldown_down_severe: f64,
 
     // —— 运行态 ——
     pub n: u32,
     pub work: f64,
     pub interval: f64,
+    pub win_ms: f64,
     pub miss: u32,
     pub cool_until: f64,
     pub fast_streak: u32,
@@ -72,9 +83,16 @@ impl Drs {
             cooldown_up: 3500.0,
             up_backoff_ms: 15000.0,
             up_streak_max: 480,
+            window_ms: 420.0,
+            window_min_n: 8,
+            severe_interval: 1.9,
+            severe_work: 1.5,
+            down_step_severe: 0.14,
+            cooldown_down_severe: 260.0,
             n: 0,
             work: 0.0,
             interval: 0.0,
+            win_ms: 0.0,
             miss: 0,
             cool_until: 0.0,
             fast_streak: 0,
@@ -105,6 +123,7 @@ impl Drs {
         self.n = 0;
         self.work = 0.0;
         self.interval = 0.0;
+        self.win_ms = 0.0;
         self.miss = 0;
         self.cool_until = 0.0;
         self.fast_streak = 0;
@@ -120,6 +139,7 @@ impl Drs {
             self.n = 0;
             self.work = 0.0;
             self.interval = 0.0;
+            self.win_ms = 0.0;
             self.miss = 0;
             return false;
         }
@@ -128,6 +148,7 @@ impl Drs {
             self.n = 0;
             self.work = 0.0;
             self.interval = 0.0;
+            self.win_ms = 0.0;
             self.miss = 0;
             return false;
         }
@@ -137,12 +158,14 @@ impl Drs {
         }
         self.work += work_ms;
         self.interval += interval_ms;
+        self.win_ms += interval_ms;
         self.n += 1;
         let budget = self.budget(fps_cap);
         if interval_ms > budget * self.miss_ratio {
             self.miss += 1;
         }
-        if self.n < self.window {
+        // v1.3.4：30 帧上限 或 累计 ≥ window_ms 且 ≥ window_min_n 帧 → 结算（低帧率下提前反应）
+        if self.n < self.window && !(self.n >= self.window_min_n && self.win_ms >= self.window_ms) {
             return false;
         }
         let work = self.work / self.n as f64;
@@ -150,11 +173,14 @@ impl Drs {
         let miss = self.miss;
         self.work = 0.0;
         self.interval = 0.0;
+        self.win_ms = 0.0;
         self.n = 0;
         self.miss = 0;
 
         let slow = work > budget * self.slow_work || interval > budget * self.slow_interval || miss >= self.miss_min;
         let fast = work < budget * self.fast_work && interval < budget * self.fast_interval;
+        // 严重卡顿（例如 20fps = 间隔 50ms > 预算×1.9）：大步降档 + 短冷却，1~2 秒内把分辨率压到能跑的范围
+        let severe = interval > budget * self.severe_interval || work > budget * self.severe_work;
         self.fast_streak = if fast { self.fast_streak + 1 } else { 0 };
         let mut changed = false;
         if slow && self.scale > self.min + 1e-6 && now >= self.cool_until {
@@ -165,11 +191,12 @@ impl Drs {
                 self.up_streak
             };
             self.last_drop_at = now;
-            self.scale = f64::max(self.min, ((self.scale - self.down_step) * 100.0).round() / 100.0);
-            self.cool_until = now + self.cooldown_down;
+            let step = if severe { self.down_step_severe } else { self.down_step };
+            self.scale = f64::max(self.min, ((self.scale - step) * 100.0).round() / 100.0);
+            self.cool_until = now + if severe { self.cooldown_down_severe } else { self.cooldown_down };
             self.downs += 1;
             self.fast_streak = 0;
-            self.last_reason = format!("slow {:.1}ms / 间隔 {:.1}ms / 掉帧 {}", work, interval, miss);
+            self.last_reason = format!("slow {:.1}ms / 间隔 {:.1}ms / 掉帧 {}{}", work, interval, miss, if severe { " / 严重" } else { "" });
             changed = true;
         } else if fast && self.fast_streak >= self.need_streak && self.scale < self.max - 1e-6 && now >= self.cool_until {
             self.scale = f64::min(self.max, ((self.scale + self.up_step) * 100.0).round() / 100.0);
@@ -251,7 +278,24 @@ mod tests {
             now += 1000.0; // 越过冷却
         }
         assert!((d.scale - 0.55).abs() < 1e-9, "最小 0.55，实际 {}", d.scale);
-        assert_eq!(d.downs, 6);
+        // v1.3.4：严重卡顿（work 30ms > 预算×1.5）走大步降档 0.14 → 4 次即触底
+        assert_eq!(d.downs, 4);
+    }
+
+    #[test]
+    fn low_fps_drops_fast_with_time_window() {
+        // v1.3.4：20fps（间隔 50ms、工时 14ms）——旧逻辑一窗 30 帧 = 1.5s、要 6 窗 9 秒才到 0.55；
+        // 新逻辑 420ms 时间窗 + 严重卡顿大步降档：2.5 秒内至少降 4 档到 ≤0.72。
+        let mut d = Drs::new();
+        let mut now = 0.0;
+        warm(&mut d, &mut now);
+        for _ in 0..50 {
+            now += 50.0;
+            d.feed(now, 14.0, 50.0, 0, true);
+        }
+        assert!(d.downs >= 3, "20fps 持续 2.5s 应至少降 3 档，实际 {}", d.downs);
+        assert!(d.scale <= 0.72 + 1e-9, "应已明显降分辨率，实际 {}", d.scale);
+        assert!(d.last_reason.contains("严重"), "严重卡顿应被标记：{}", d.last_reason);
     }
 
     #[test]

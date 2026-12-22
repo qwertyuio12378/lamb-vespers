@@ -460,6 +460,9 @@ mod tests {
         }
         assert!(saw_resize, "慢帧应在某次 tick 里报告 resized");
         assert!(e.drs.scale < 1.0);
+        // v1.3.4：时间窗提前结算 + 严重卡顿大步降档 → 60 帧慢帧会降多档；记下当前降档次数
+        let downs_before = e.drs.downs;
+        assert!(downs_before >= 1);
         // 换成 non-gameplay 场景 → 重置回 1.0 且慢帧不再触发降档
         e.set_scene(7, false); // boat
         assert_eq!(e.drs.scale, 1.0);
@@ -468,7 +471,7 @@ mod tests {
             e.tick(now, 0, 15.0, 20.0, 8.0);
         }
         assert_eq!(e.drs.scale, 1.0, "非 gameplay 场景 DRS 不生效");
-        assert_eq!(e.drs.downs, 1, "离开场景后不再累计降档");
+        assert_eq!(e.drs.downs, downs_before, "离开场景后不再累计降档");
     }
 
     #[test]

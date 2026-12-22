@@ -31,12 +31,12 @@ import java.net.URL;
 import java.security.MessageDigest;
 
 /**
- * 血羔晚祷 · LAMB VESPERS —— 原生 Android 外壳 v1.3.3（离线优先 + 后台静默更新 + Rust 原生引擎内核，单 Activity，零第三方依赖）
+ * 血羔晚祷 · LAMB VESPERS —— 原生 Android 外壳 v1.3.4（离线优先 + 后台静默更新 + Rust 原生引擎内核，单 Activity，零第三方依赖）
  *
  * · Rust 原生引擎：APK 内置 liblvengine.so（arm64-v8a / armeabi-v7a，rust/lvengine 编译），
  *   经 LVNativeBridge（JNI）注入 WebView 的 window.LVNative；LVEngine 的固定时间步时钟、帧率上限节流、
  *   动态分辨率 DRS、帧时间遥测、剖析器、场景上下文全部由 Rust 原生代码执行（liblvengine.so / 内嵌 lvengine.wasm），JS 侧只保留渲染、DOM 与调用原生内核的薄胶水层，没有任何 JS 引擎回退
- * · 离线优先秒开：启动直接加载 APK 内置的完整版（assets/index.html，内嵌 LVEngine v1.3.3 引擎），
+ * · 离线优先秒开：启动直接加载 APK 内置的完整版（assets/index.html，内嵌 LVEngine v1.3.4 引擎），
  *   不等待网络、不弹任何提示；有已下载并通过校验的线上更新时优先加载更新（同为 file:// 源，本地存档共用）
  * · 后台静默更新：原生线程在后台拉取 GitHub Pages 最新页面，超时按国内网络给足（连接 12s / 读取 20s），
  *   不阻塞启动、成功与否都不打扰玩家；下载内容做完整性校验（大小 / 含 LVEngine / 结尾闭合 / MD5 比对）
