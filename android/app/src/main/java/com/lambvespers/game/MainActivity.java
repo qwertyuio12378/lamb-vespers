@@ -4,14 +4,18 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.pm.ActivityInfo;
 import android.graphics.Color;
+import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.webkit.SslErrorHandler;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -22,12 +26,16 @@ import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 
+import java.net.HttpURLConnection;
+import java.net.URL;
+
 /**
- * 血羔晚祷 · LAMB VESPERS —— 原生 Android 外壳 v1.1.0（在线页面版，单 Activity，零第三方依赖）
+ * 血羔晚祷 · LAMB VESPERS —— 原生 Android 外壳 v1.2.0（在线页面版，单 Activity，零第三方依赖）
  *
- * · 在线页面：启动即加载 GitHub Pages 托管的游戏页面（https://qwertyuio12378.github.io/lamb-vespers/），
- *   网页更新后 App 无需重新安装即可玩到最新版本；HTTP 缓存 + localStorage 本地存档照常工作
- * · 断网兜底：主框架加载失败（无网络 / 超时 / HTTP 错误）时自动回退到 assets/ 内嵌离线版并 Toast 提示
+ * · 在线页面优先：启动时先在后台快速探测 GitHub Pages 是否可达（HEAD，1.3s 超时），可达则带时间戳参数
+ *   加载线上最新页面（绕过 WebView 对 HTML 的 HTTP 缓存，更新网页后 App 无需重装即生效）
+ * · 内置完整版兜底：探测失败 / 加载超时（9s 看门狗）/ HTTP 错误 / 证书错误时，立即切到 assets/ 内嵌的
+ *   离线完整版——该离线版与线上同步构建（LVEngine 引擎、满帧优化等全部一致），断网也能玩到最新内容
  * · 横屏锁定（sensorLandscape，正反横屏均可）、沉浸式全屏、刘海/挖孔屏铺满、屏幕常亮
  * · 系统返回键：先作为 ESC 交给游戏（关面板 / 暂停 / 返回上一级），在最外层菜单时切到后台而不是杀进程
  * · 切到后台自动暂停并把暂停菜单留住，同时挂起 WebView 定时器省电；回到前台恢复
@@ -38,14 +46,22 @@ public class MainActivity extends Activity {
     /** 线上游戏页面（GitHub Pages 托管） */
     private static final String ONLINE_URL = "https://qwertyuio12378.github.io/lamb-vespers/";
     private static final String ONLINE_ORIGIN = "https://qwertyuio12378.github.io/lamb-vespers";
-    /** 断网兜底：assets 内嵌离线版 */
+    /** 断网 / 超时兜底：assets 内嵌离线完整版（随仓库 index.html 同步构建） */
     private static final String FALLBACK_URL = "file:///android_asset/index.html";
     private static final int BG_COLOR = 0xFF040605;
 
+    /** 连通性探测最长等待：到点还没结果就直接先用内置完整版进入游戏，不让玩家干等 */
+    private static final long PROBE_WAIT_MS = 1700;
+    /** 线上页面加载看门狗：超过这个时间还没加载完就切到内置完整版（内容与线上一致） */
+    private static final long ONLINE_TIMEOUT_MS = 9000;
+
     private WebView webView;
     private FrameLayout root;
+    private final Handler handler = new Handler(Looper.getMainLooper());
     private volatile boolean fallbackTried = false;
     private volatile boolean showingFallback = false;
+    private volatile boolean onlineLoaded = false;
+    private volatile boolean loadingOnline = false;
 
     /** 页面加载完成后注入：暴露原生返回键要调用的入口，并给 <html> 打上 native-app 标记 */
     private static final String JS_INJECT =
@@ -141,7 +157,16 @@ public class MainActivity extends Activity {
 
             @Override
             public void onPageFinished(WebView view, String url) {
+                if (url != null && url.startsWith(ONLINE_ORIGIN)) onlineLoaded = true;
                 view.evaluateJavascript(JS_INJECT, null);
+            }
+
+            @Override
+            public void onReceivedSslError(WebView view, SslErrorHandler sslHandler, SslError error) {
+                sslHandler.cancel();
+                if (error != null && error.getUrl() != null && error.getUrl().startsWith(ONLINE_ORIGIN)) {
+                    switchToFallback("安全连接失败");
+                }
             }
 
             @Override
@@ -173,10 +198,67 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(root);
 
-        webView.loadUrl(ONLINE_URL);
+        startLoad();
     }
 
-    /** 主框架加载失败：回退到 assets 内嵌离线版（只尝试一次，避免死循环） */
+    /** 启动加载：后台快速探测线上服务器 → 可达走线上最新版，不可达/超时直接用内置完整版 */
+    private void startLoad() {
+        final Thread probe = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                boolean ok = false;
+                HttpURLConnection c = null;
+                try {
+                    c = (HttpURLConnection) new URL(ONLINE_URL + "?probe=" + System.currentTimeMillis()).openConnection();
+                    c.setConnectTimeout(1300);
+                    c.setReadTimeout(1300);
+                    c.setInstanceFollowRedirects(false);
+                    c.setRequestMethod("HEAD");
+                    int code = c.getResponseCode();
+                    ok = (code >= 200 && code < 400) || code == 405;
+                } catch (Exception e) {
+                    ok = false;
+                } finally {
+                    if (c != null) {
+                        try { c.disconnect(); } catch (Exception ignored) { }
+                    }
+                }
+                final boolean reachable = ok;
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (isFinishing() || webView == null || fallbackTried || showingFallback) return;
+                        if (reachable) loadOnline();
+                        else switchToFallback("未连接到线上服务器");
+                    }
+                });
+            }
+        });
+        probe.setDaemon(true);
+        probe.start();
+        // 看门狗①：探测线程卡住（如 DNS 挂起）迟迟不返回 → 不干等，直接用内置完整版进入
+        handler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (!onlineLoaded && !loadingOnline && !fallbackTried && !showingFallback) switchToFallback("连接超时");
+            }
+        }, PROBE_WAIT_MS);
+    }
+
+    /** 加载线上最新页面：带时间戳参数绕过 HTML 的 HTTP 缓存，并挂 9 秒加载看门狗 */
+    private void loadOnline() {
+        if (webView == null || fallbackTried || showingFallback || loadingOnline) return;
+        loadingOnline = true;
+        webView.loadUrl(ONLINE_URL + "?v=" + System.currentTimeMillis());
+        handler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (!onlineLoaded && !fallbackTried && !showingFallback) switchToFallback("加载超时");
+            }
+        }, ONLINE_TIMEOUT_MS);
+    }
+
+    /** 主框架加载失败 / 超时：回退到 assets 内嵌离线完整版（只尝试一次，避免死循环） */
     private void switchToFallback(final String reason) {
         if (fallbackTried || showingFallback || webView == null) return;
         fallbackTried = true;
@@ -188,7 +270,7 @@ public class MainActivity extends Activity {
                 webView.stopLoading();
                 webView.loadUrl(FALLBACK_URL);
                 try {
-                    Toast.makeText(MainActivity.this, reason + "，已切换到离线版本", Toast.LENGTH_LONG).show();
+                    Toast.makeText(MainActivity.this, reason + "，已切换到内置离线版", Toast.LENGTH_SHORT).show();
                 } catch (Exception ignored) {
                 }
             }
@@ -258,6 +340,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        handler.removeCallbacksAndMessages(null);
         if (webView != null) {
             root.removeView(webView);
             webView.destroy();

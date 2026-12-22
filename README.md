@@ -3,8 +3,8 @@
 复古邪典（cult）俯视角射击小游戏 —— 单文件 HTML5 游戏（自研引擎 **LVEngine** 驱动）+ 原生 Android 在线壳 APK。
 
 - 🎮 **在线试玩（GitHub Pages）**：<https://qwertyuio12378.github.io/lamb-vespers/>
-- 📱 **安卓 APK 下载**：[`apk/lamb-vespers-v1.1.0.apk`](apk/lamb-vespers-v1.1.0.apk)（约 0.6 MB，也可在 [Releases](../../releases) 页面下载）
-- 🔗 **APK 直链**：<https://qwertyuio12378.github.io/lamb-vespers/apk/lamb-vespers-v1.1.0.apk>
+- 📱 **安卓 APK 下载**：[`apk/lamb-vespers-v1.2.0.apk`](apk/lamb-vespers-v1.2.0.apk)（约 0.6 MB，也可在 [Releases](../../releases) 页面下载）
+- 🔗 **APK 直链**：<https://qwertyuio12378.github.io/lamb-vespers/apk/lamb-vespers-v1.2.0.apk>
 
 ![icon](android/design/icon-512.png)
 
@@ -106,7 +106,7 @@ ANDROID_HOME=/path/to/android-sdk bash android/tools/build_apk.sh
 
 ## 版本
 
-- **v1.2.0**：LVEngine 新增 **DRS 动态分辨率**（游戏场景内按帧时间自动升降内部分辨率 0.55×～1.0×，降快升慢带滞回与冷却）、**帧时间遥测**（p95 / p99 / 1% low / 卡顿计数）、设置面板「动态分辨率」开关并持久化；修复 `drs.reset()` 后画布尺寸不同步的缺陷。
+- **v1.2.0（APK v1.2.0 · versionCode 3）**：Android 壳升级为「在线优先 + 内置完整版兜底」：启动时后台快速探测 GitHub Pages（HEAD，1.3s 超时），可达则带时间戳参数加载线上最新页（绕过 WebView 的 HTML 缓存，更新网页即生效）；探测失败 / 9s 加载超时 / HTTP 错误 / 证书错误时立即切到 assets 内嵌离线完整版——离线版随本版重建，内置 LVEngine v1.2.0 引擎、满帧优化与望潮大桥桥下通航（旧 APK v1.0.0 无引擎、v1.1.0 内置离线版为引擎 v1.0.0，断网回退时看不到新引擎）。LVEngine 新增 **DRS 动态分辨率**（游戏场景内按帧时间自动升降内部分辨率 0.55×～1.0×，降快升慢带滞回与冷却）、**帧时间遥测**（p95 / p99 / 1% low / 卡顿计数）、设置面板「动态分辨率」开关并持久化；修复 `drs.reset()` 后画布尺寸不同步的缺陷。
   - **满帧修订**：大厅序幕改为「静态世界一次烘焙 + 每帧 1:1 像素直贴」（并固定取黑水牧场底图/陈设，修复读档进基地后回大厅烘焙取错底图的问题）；徽记光晕去掉 `filter:drop-shadow`、标题故障重影改为定时闪现；大厅场景加 `pixelBudget`；DRS 增加掉帧判据、进场 12 帧预热与上调指数退避（连降后需要更多连续快窗口才回升），修复负载抖动时过度降档。
   - **桥下通航**：移除望潮大桥桥体的整块实心拦截，南海带 / 港池 / 外海 / 望潮岛南滩的船都可以从桥下穿过（港区两侧石护栏照常挡船）；船进入桥面投影范围时由桥面遮挡层（离屏烘焙的桥面贴图按船体裁剪绘制）盖住船身与尾流，船头船尾进出时露出/隐藏自然，镜头与底图无接缝。
 - **v1.1.1**：LVEngine 新增场景级渲染缩放 `renderScale`（大厅序幕 0.75×，切场景自动恢复 1.0×）；短宽屏断点放宽到高度 ≤ 800px、大厅菜单可纵向滚动，修复 1600×720 等横屏下章节选择/说明文字被裁切。
