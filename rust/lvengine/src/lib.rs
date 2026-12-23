@@ -47,12 +47,12 @@ mod jni_api;
 #[cfg(target_arch = "wasm32")]
 mod wasm_api;
 
-pub const VERSION: &str = "1.6.1";
+pub const VERSION: &str = "1.6.2";
 pub const NAME: &str = "LVEngine";
 
 /// 版本号编码（major*10000 + minor*100 + patch），供宿主 / 联调查询。
 pub fn version_code() -> i32 {
-    1 * 10000 + 6 * 100 + 1
+    1 * 10000 + 6 * 100 + 2
 }
 
 #[cfg(test)]
@@ -61,7 +61,7 @@ mod tests {
 
     #[test]
     fn version_constants() {
-        assert_eq!(VERSION, "1.6.1");
-        assert_eq!(version_code(), 10601);
+        assert_eq!(VERSION, "1.6.2");
+        assert_eq!(version_code(), 10602);
     }
 }

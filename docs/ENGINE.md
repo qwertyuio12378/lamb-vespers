@@ -1,4 +1,4 @@
-# LVEngine v1.6.1 —— 商用引擎技术文档
+# LVEngine v1.6.2 —— 商用引擎技术文档
 
 > LVEngine 是《血羔晚祷 · LAMB VESPERS》背后的**自研 2D 游戏引擎**。内核用 Rust 编写（零 unsafe 依赖、std only，Android 侧仅加 `jni` crate），经两条桥同时服务两种运行载体：
 > - **Web / WebView**：`wasm32-unknown-unknown` → `lvengine.wasm`（内嵌进 `index.html`，base64 单文件零外部请求）
@@ -47,13 +47,13 @@
 | `input` | 1.4.0 | 输入映射（动作-键位独占绑定 / 按下-松开边沿 / 摇杆死区与曲线整形） |
 | `anim` | **1.5.0** | 补间动画（512 容量 Tween 池 / 14 种缓动 / delay / yoyo / loop / 分组取消） |
 | `physics` | **1.5.0** | 运动学圆体碰撞求解（≤7px 子步 / 2 遍顺序推出 / 边界钳制 / 最深穿透探测） |
-| `noise` | **1.6.1** | **性能优化版**：`steer` 0 分配 + 稠密网格宽相位（密度阈值 8% · `gridSteps`）；双桥新增 7 个零 JSON 快路径（tickFast / camStepFast / input*Idx）；`LVEngine.layer` 离屏图层 + 基地静态层烘焙；自检 39→40 项；单测 126→128；JNI 119→126；wasm 203420 B；camera.step -81% · input.down -88% · 基地 render -37.9% · 像素 diff=0 |
-| **1.6.0** | 程序化噪声（Rust `noise.rs`）：value / Perlin / fBm / ridged / billow / Worley |
-| `steer` | **1.6.0** | 转向与群集（Rust `steer.rs`）：512 智能体池 / SEEK·FLEE·ARRIVE·WANDER·SEPARATION·ALIGNMENT·COHESION·AVOID |
+| `noise` | **1.6.0** | 程序化噪声（Rust `noise.rs`）：value / Perlin / fBm / ridged / billow / Worley |
+| `steer` | **1.6.1** | 转向与群集（Rust `steer.rs`）：512 智能体池 / 八种行为位掩码；v1.6.1 全缓冲复用（0 分配）+ 稠密均匀网格宽相位（密度阈值 8% · `gridSteps`） |
 | `fsm` | **1.6.0** | 有限状态机（Rust `fsm.rs`）：16 台 × 32 状态 × 128 转移 × 16 变量 / 事件 / 每帧守卫 / 超时 |
-| `layer` | **1.6.1** | 离屏图层缓存（`drawWorld(g,{key,cw,ch,pad,maxPx},bake)` 设备像素 1:1 直贴；`invalidate/dispose/stats`）|
+| `layer` | **1.6.2** | 离屏图层缓存 + **增量平移**（`drawWorld(g,{key,cw,ch,pad,maxPx},bake)` 设备像素 1:1 直贴；v1.6.2 视口将出边距时整像素自拷贝平移 + 只重烘露出条带，`shifts/strips/shiftMs/lastShiftMs` 统计；`invalidate/dispose/stats`）|
 
-> v1.6.1 同时提供三条**零 JSON 快路径**（`camera.fast` / `input.fast` / `tickFast`）与 `layer` 统计，皆并入 `profiler.snapshot().fastPath`。
+> v1.6.1 起提供三条**零 JSON 快路径**（`camera.fast` / `input.fast` / `tickFast`）与 `layer` 统计，皆并入 `profiler.snapshot().fastPath`。
+> **v1.6.2** 为纯性能版本：Rust 内核仅升版本号（`VERSION = "1.6.2"` / `version_code() = 10602`），导出与 API 不变；优化集中在 JS/渲染层（layer 增量平移、小地图节流前置/尺寸缓存/合图总览、drawEnemy 去分配）。
 
 > `LVEngine.selftest()` 共 **40** 项（Rust 侧 17 项 + 原生内核 1 项 + 引擎子系统 22 项），`LVEngine.info()` 返回完整快照。
 
@@ -61,7 +61,7 @@
 
 | 文件 | 职责 | 关键常量 |
 | --- | --- | --- |
-| `lib.rs` | 版本（`VERSION = "1.6.1"`、`version_code() = 10601`）、模块导出 | — |
+| `lib.rs` | 版本（`VERSION = "1.6.2"`、`version_code() = 10602`）、模块导出 | — |
 | `engine.rs` | 每帧状态机 + 子系统聚合 + 全部 JSON 协议（`overlay_json / info_json / selftest_json` 等） | — |
 | `time.rs` | 固定步时钟 + 帧率上限截止时刻累加器 | `STEP = 1/60`、`MAX_STEPS 4` |
 | `drs.rs` | 动态分辨率状态机 | `MIN 0.55 / MAX 1.0`、窗口 30 帧 |
@@ -243,6 +243,28 @@ LVEngine.fsm.destroy(id) / clear() / stats() // 模块级；stats 给 machines/s
 - **转移匹配（登记顺序）**：`fire(event)` 匹配 `from == 当前 && (event 或 from 通配)`；`tick(dt)` 先累加 `time += dt`，再按登记顺序找 `event == ALWAYS(0)` 且守卫成立的转移；未转移且该状态 `timeout > 0` 到期（只触发一次）则走 `event == TIMEOUT(-1)` 的转移；进入新状态时间清零。
 - **守卫**：`op` 对变量与阈值做比较（`EQ` 为 `|a−b| < 1e-9`）；`var` 不存在的守卫视为不成立。
 
+### 4.10 `LVEngine.layer` —— 离屏静态图层（v1.6.1 → v1.6.2 增量平移）
+
+```js
+LVEngine.layer.available                     // 当前环境可创建离屏画布
+LVEngine.layer.drawWorld(g, opts, bake)      // 按主画布当前变换渲染静态层，返回 1=整张烘焙 / 2=命中 / 3=增量平移 / 0=放弃
+//   opts = { key, cw, ch, pad（默认 240 设备像素）, maxPx（默认 2560） }
+//   bake(ctx, rect{x0,y0,x1,y1}) 在离屏画布上按世界坐标重放静态绘制
+LVEngine.layer.invalidate()                  // 清除缓存（下一帧整张重烘）
+LVEngine.layer.dispose()                     // 释放离屏画布并从 assets 注销
+LVEngine.layer.stats()
+// → { available, cached, key, scale, rect:{wx,wy,pw,ph,pad}, bakes, hits, shifts, strips, draws, skips,
+//     hitRate, bakeMs, shiftMs, lastBakeMs, lastShiftMs, mb }
+```
+
+- **坐标契约**：缓存画布像素与世界的关系固定为 `world*sc = px + (_gx, _gy)`（`_gx/_gy` 为画布空间原点，单位设备像素），屏幕坐标 = `px + (_gx + tx, _gy + ty)`。
+- **命中（2）**：key / 尺寸相同、缩放比 `|k−1| ≤ 3%`（拳击后坐力等小幅缩放走最近邻缩放贴，不重烘）、缓存盖住整个视口。
+- **增量平移（3，v1.6.2）**：`|k−1| < 1e-6`、同签名同尺寸、`pad ≥ 16` 且视口将出覆盖区时——`ctx.drawImage(cv, -kx, -ky)` 整像素自拷贝旧内容，`_gx += kx; _gy += ky`，再只对露出的 x 条带（整高）与 y 条带（整宽）做 `clip → clearRect → setTransform(sc,0,0,sc,-_gx,-_gy) → bake(世界rect)`；触发边距 `mg = max(4, floor(pad/4))`，位移量 `kx = round(-pad - dx)`（平移后 `dx` 回到 `-pad ± 0.5`）。条带成本 ≈ 条带宽度 / 全宽，整张重烘在被 240px pad 稀释后仍为全幅重放，因此基地奔跑实测 11.7ms → 0.3ms。
+- **整张重建（1）**：`wx = floor(-tx/sc − pad/sc)`（世界原点取整，保证设备像素与世界坐标严格对应），清画布 → `setTransform` → `bake` → 记录 `_key/_sc/_gx/_gy/_cw/_ch/_pad`。落点见 `drawWorld` 未命中分支。
+- **回退**：`pad < 16`、换 key / 尺寸、缩放比 `> 3%` 或 `|k−1| ≥ 1e-6` 均整张重烘；`dispose()` 后在 `stats()` 中 `cached=false / mb=0 / rect=null`。
+- **显存登记**：每次烘焙 `assets.track('layer','cache',cv)`，`info().layer` 与性能浮层 `图层 烘B/移S/中H/耗时ms` 可查。
+- **测试**：`tests_v162/test_engine162_layer.py`（合成 500 帧平移逐点验色映射 0 误差、缩放/pad/key/dispose 边界、真实基地奔跑 3s：bakes=0 · shifts≥1 · shiftMs<8ms）。
+
 ## 5. 双桥对照
 
 | 通道 | Web（wasm） | Android（JNI） | 说明 |
@@ -267,10 +289,12 @@ cd rust/lvengine && cargo test --release            # Rust 单测 128 项
 cd ../.. && bash rust/build_wasm.sh                  # → rust/lvengine.wasm (203420 B)
 ANDROID_HOME=/path/to/android-sdk bash rust/build_android.sh   # → jniLibs/<abi>/liblvengine.so
 python3 build.py                                     # → index.html（内嵌 wasm b64 271228 字符）
-ANDROID_HOME=... VERSION_NAME=1.6.1 VERSION_CODE=18 bash android/tools/build_apk.sh
+ANDROID_HOME=... VERSION_NAME=1.6.2 VERSION_CODE=19 bash android/tools/build_apk.sh
 ```
 
 测试资产（Playwright 真实页面）：
+- `tests_v162/test_engine162_layer.py` —— **v1.6.2 专项**：layer 合成场景 500 帧增量平移（返回码 1/2/3 计数、地图映射逐点验色与整张重烘内部色块 0 差异、dx 回位/覆盖/缩放 1.005 缩放贴 vs 1.05 重烘/pad=8 不启用/换 key/dispose）；真实基地奔跑 3s（bakes=0 · shifts=3 · strips=3 · shiftMs 0.3ms）；小地图节流前置（85ms 内 20 次调用 0 次 drawImage）、尺寸缓存与 ResizeObserver、`miniHubBase` 1024×757 概览缓存复用与 key；drawEnemy 常量与浮层文案。
+- `tests_v162/test_engine162.py` / `test_engine162_regress_engine.py` / `test_engine162_regress_subsystems.py` / `smoke_v162.py` / `visual_diff_v162.py` / `bench_v162.py` —— v1.6.2 版本的专项、内核回归、子系统回归、冒烟、视觉等价与基准。
 - `tests_v161/test_engine161.py` —— 专项：启动 / 版本 1.6.1 / 19 模块 / 自检 40 项（含「离屏图层（引擎）」）/ v1.6.1 快路径（`layer.available` · `camera.fast` · `input.fast` · `layer.stats`）；noise / steer / fsm 全套行为与对拍；基地 14080×10240 与第一幕 60fps、浮层含 `图层 烘B/中H`。
 - `tests_v161/test_engine161_regress_engine.py` / `test_engine161_regress_subsystems.py` —— 内核回归（无 JS 回退 / 帧率上限 / DRS / 浮层 / 门禁）与子系统回归（cull/spatial/assets/rng + 19 模块表 + 自检 40 项，29 项全过）。
 - `tests_v161/smoke_v161.py` —— 冒烟：版本 / 内核 / 快路径全开 / 基地 idle 与移动烘焙命中（hitRate≈98.9%）/ 自检 40/40 / 第一幕 60fps。
@@ -291,6 +315,10 @@ ANDROID_HOME=... VERSION_NAME=1.6.1 VERSION_CODE=18 bash android/tools/build_apk
 | 基地合图（440×320 网格，有界 56 格流场） | 59–60 fps | 访问格 ~2.8k / 次；渲染裁剪 338/360 |
 | v1.6.1 基地 render（页内紧循环） | layer on 1.96 vs off 3.16 ms/帧 | -37.9%，图层烘焙命中 98%+ |
 | v1.6.1 第一幕 ×8 节流 | 19.9 → 21.7 fps；total 8.59 → 6.30 ms | -27% total |
+| v1.6.2 基地奔跑 3s（layer） | 整张烘焙 2 次 11.7ms → **0 次**；平移 3 次 0.3ms | 平移条带成本 -97% |
+| v1.6.2 `hub_minimap_ms`（紧循环中位） | 0.338 → 0.045 ms/帧 | -86.7% |
+| v1.6.2 `base_hud` / `ch1_hud`（紧循环中位） | 0.058 → 0.009 / 0.014 → 0.010 ms/帧 | -84.3% / -28.6% |
+| v1.6.2 函数耗时（无节流 base_move） | updateHUD 0.255→0.044 · drawMiniMap 0.236→0.032 ms/次 | -83% / -86% |
 
 ## 8. 版本记录（引擎线）
 
@@ -306,12 +334,15 @@ ANDROID_HOME=... VERSION_NAME=1.6.1 VERSION_CODE=18 bash android/tools/build_apk
 | 1.3.8 | 碰撞查询：Rust 均匀网格宽相位 + 精确线段通道/射线；自检 21 项；单测 53 |
 | 1.4.0 | 导航流场 / 2D 摄像机 / 输入映射三子系统；JNI 62 导出；wasm 35 新导出；自检 27 项；单测 78 |
 | 1.5.0 | 补间动画 / 运动学碰撞求解 / A* 网格寻路三子系统；JNI 79 导出（+17）；wasm +17 导出（op 21/22/23）；自检 33 项；单测 102；闪避位移改由引擎物理求解 |
-| **1.6.0** | **程序化噪声 / 转向群集 / 有限状态机三子系统；JNI 119 导出（+40）；wasm +40 导出；自检 39 项；单测 126；wasm 197589 B；`steer.step` 非法 dt 返回 -1** |
+| 1.6.0 | 程序化噪声 / 转向群集 / 有限状态机三子系统；JNI 119 导出（+40）；wasm +40 导出；自检 39 项；单测 126；wasm 197589 B；`steer.step` 非法 dt 返回 -1 |
+| 1.6.1 | 性能优化版：steer 0 分配 + 稠密网格宽相位；双桥 7 个零 JSON 快路径；离屏图层 `LVEngine.layer` + 基地静态层；自检 40 项；单测 128；JNI 126；wasm 203420 B |
+| **1.6.2** | **性能优化第二轮：layer 增量平移（自拷贝平移 + 条带重烘，基地奔跑 11.7ms→0.3ms）；小地图节流前置 + 尺寸缓存/ResizeObserver + 合图总览 1024×757 烘焙（`drawMiniMapHub` -83%）；drawEnemy 去分配；内核版本 1.6.2/10602，导出不变；`tests_v162` 全套通过** |
 
 ## 9. 商用与兼容说明
 
 - **许可**：LVEngine 为《血羔晚祷 · LAMB VESPERS》项目自研引擎，源码随本仓库分发；Rust 内核仅依赖 `std`（Android 侧额外依赖 `jni` crate，Apache-2.0/MIT）。
 - **确定性**：Rust 端全部计算不使用浮点平台差异敏感路径以外的外部状态；`rng` 固定种子序列可复现；`camera` 的随机偏移由引擎 `rng` 驱动；`noise` 为纯函数、`steer.seed` 固定种子下整段轨迹逐位可复现。
+- **离屏图层**：`LVEngine.layer` 画布尺寸 = 视口 + 2×pad（设备像素），上限 `maxPx` 2560；`pad≥16` 才启用增量平移；画布通过 `assets` 登记显存。
 - **内存上限**：`query` 4096 碰撞体 / 262144 格；`nav` 524288 格（单格 32px 对应世界 ≤ 约 23000×23000）、A* 展开 ≤ 200000 格；`input` 24 动作 × 32 键；`anim` Tween 池 512；`physics` 单次最多 4096 子步；`noise` 最高 8 倍频；`steer` 512 智能体；`fsm` 16 台 × 32 状态 / 128 转移 / 16 变量。
 - **安全**：JS 侧无 `eval`；wasm/JNI 入力字符串走长度前缀的 UTF-8 缓冲；所有外部 JSON 输出由内核序列化（字符串做转义）。
 - **平台**：Android 7.0+（arm64-v8a / armeabi-v7a）；Web 端需支持 WebAssembly 的现代浏览器或 Android WebView（Chrome 57+）。
