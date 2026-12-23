@@ -3,6 +3,9 @@
 
 use crate::anim::AnimSystem;
 use crate::camera::Camera;
+use crate::fsm::FsmSystem;
+use crate::noise::Noise;
+use crate::steer::SteerSystem;
 use crate::drs::Drs;
 use crate::hash::{crc32, hex8};
 use crate::input::InputState;
@@ -54,6 +57,12 @@ pub struct Engine {
     pub anim: AnimSystem,
     /// v1.5.0：运动学圆体碰撞求解（推进 + 两遍顺序推出 + 边界钳制）
     pub physics: Physics,
+    /// v1.6.0：程序化噪声（确定性整数哈希 + 纯函数）
+    pub noise: Noise,
+    /// v1.6.0：转向与群集智能体池
+    pub steer: SteerSystem,
+    /// v1.6.0：有限状态机（数字内核）
+    pub fsm: FsmSystem,
     pub scene: SceneId,
     pub playing: bool,
     pub running: bool,
@@ -127,6 +136,9 @@ impl Engine {
             input: InputState::new(),
             anim: AnimSystem::new(),
             physics: Physics::new(),
+            noise: Noise::new(),
+            steer: SteerSystem::new(),
+            fsm: FsmSystem::new(),
             scene: SceneId::Boot,
             playing: false,
             running: false,
@@ -496,6 +508,138 @@ impl Engine {
         self.nav.path_stats_json()
     }
 
+    // ———————— 程序化噪声（v1.6.0，对应 JS LVEngine.noise） ————————
+
+    pub fn noise_value(&mut self, x: f64, y: f64, seed: i32) -> f64 {
+        self.noise.value(x, y, seed)
+    }
+    pub fn noise_perlin(&mut self, x: f64, y: f64, seed: i32) -> f64 {
+        self.noise.perlin(x, y, seed)
+    }
+    pub fn noise_fbm(&mut self, x: f64, y: f64, seed: i32, octaves: i32, lacunarity: f64, gain: f64) -> f64 {
+        self.noise.fbm(x, y, seed, octaves, lacunarity, gain)
+    }
+    pub fn noise_ridged(&mut self, x: f64, y: f64, seed: i32, octaves: i32, lacunarity: f64, gain: f64) -> f64 {
+        self.noise.ridged(x, y, seed, octaves, lacunarity, gain)
+    }
+    pub fn noise_billow(&mut self, x: f64, y: f64, seed: i32, octaves: i32, lacunarity: f64, gain: f64) -> f64 {
+        self.noise.billow(x, y, seed, octaves, lacunarity, gain)
+    }
+    pub fn noise_worley(&mut self, x: f64, y: f64, seed: i32) -> f64 {
+        self.noise.worley(x, y, seed)
+    }
+    pub fn noise_stats_json(&self) -> String {
+        self.noise.stats_json()
+    }
+
+    // ———————— 转向与群集（v1.6.0，对应 JS LVEngine.steer） ————————
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn steer_add(&mut self, x: f64, y: f64, vx: f64, vy: f64, max_speed: f64, max_force: f64, group: i32) -> i32 {
+        self.steer.add(x, y, vx, vy, max_speed, max_force, group)
+    }
+    pub fn steer_remove(&mut self, id: i32) -> i32 {
+        self.steer.remove(id)
+    }
+    pub fn steer_clear(&mut self) -> i32 {
+        self.steer.clear()
+    }
+    pub fn steer_count(&self) -> i32 {
+        self.steer.count()
+    }
+    pub fn steer_set_target(&mut self, id: i32, tx: f64, ty: f64) -> i32 {
+        self.steer.set_target(id, tx, ty)
+    }
+    pub fn steer_set_flags(&mut self, id: i32, flags: u32) -> i32 {
+        self.steer.set_flags(id, flags)
+    }
+    pub fn steer_set_params(&mut self, id: i32, radius: f64, arrive_slow: f64, avoid_look: f64) -> i32 {
+        self.steer.set_params(id, radius, arrive_slow, avoid_look)
+    }
+    pub fn steer_seed(&mut self, s: f64) -> i32 {
+        self.steer.seed(s);
+        1
+    }
+    pub fn steer_step(&mut self, dt: f64) -> i32 {
+        self.steer.step(&mut self.query, dt)
+    }
+    pub fn steer_x(&self, id: i32) -> f64 {
+        self.steer.pos(id).0
+    }
+    pub fn steer_y(&self, id: i32) -> f64 {
+        self.steer.pos(id).1
+    }
+    pub fn steer_vx(&self, id: i32) -> f64 {
+        self.steer.vel(id).0
+    }
+    pub fn steer_vy(&self, id: i32) -> f64 {
+        self.steer.vel(id).1
+    }
+    pub fn steer_agent_json(&self, id: i32) -> String {
+        self.steer.agent_json_of(id)
+    }
+    pub fn steer_dump_json(&self) -> String {
+        self.steer.dump_json()
+    }
+    pub fn steer_stats_json(&self) -> String {
+        self.steer.stats_json()
+    }
+
+    // ———————— 有限状态机（v1.6.0，对应 JS LVEngine.fsm） ————————
+
+    pub fn fsm_create(&mut self) -> i32 {
+        self.fsm.create()
+    }
+    pub fn fsm_destroy(&mut self, mid: i32) -> i32 {
+        self.fsm.destroy(mid)
+    }
+    pub fn fsm_clear(&mut self, mid: i32) -> i32 {
+        self.fsm.clear(mid)
+    }
+    pub fn fsm_add_state(&mut self, mid: i32, timeout: f64) -> i32 {
+        self.fsm.add_state(mid, timeout)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn fsm_add_transition(&mut self, mid: i32, from: i32, to: i32, event: i32, var: i32, op: i32, threshold: f64) -> i32 {
+        self.fsm.add_transition(mid, from, to, event, var, op, threshold)
+    }
+    pub fn fsm_add_var(&mut self, mid: i32, init: f64) -> i32 {
+        self.fsm.add_var(mid, init)
+    }
+    pub fn fsm_set_var(&mut self, mid: i32, vid: i32, val: f64) -> i32 {
+        self.fsm.set_var(mid, vid, val)
+    }
+    pub fn fsm_get_var(&self, mid: i32, vid: i32) -> f64 {
+        self.fsm.get_var(mid, vid)
+    }
+    pub fn fsm_set_state(&mut self, mid: i32, sid: i32) -> i32 {
+        self.fsm.set_state(mid, sid)
+    }
+    pub fn fsm_fire(&mut self, mid: i32, event: i32) -> i32 {
+        self.fsm.fire(mid, event)
+    }
+    pub fn fsm_tick(&mut self, mid: i32, dt: f64) -> i32 {
+        self.fsm.tick(mid, dt)
+    }
+    pub fn fsm_current(&self, mid: i32) -> i32 {
+        self.fsm.current(mid)
+    }
+    pub fn fsm_state_time(&self, mid: i32) -> f64 {
+        self.fsm.state_time(mid)
+    }
+    pub fn fsm_state_count(&self, mid: i32) -> i32 {
+        self.fsm.state_count(mid)
+    }
+    pub fn fsm_machine_json(&self, mid: i32) -> String {
+        self.fsm.machine_json_of(mid)
+    }
+    pub fn fsm_dump_json(&self) -> String {
+        self.fsm.dump_json()
+    }
+    pub fn fsm_stats_json(&self) -> String {
+        self.fsm.stats_json()
+    }
+
     pub fn active(&self) -> bool {
         self.drs.active(self.scene.gameplay(), self.playing)
     }
@@ -638,7 +782,7 @@ impl Engine {
         let p = self.pacing.stats();
         let a = &self.profiler.avg;
         format!(
-            "{{\"fps\":{},\"low1\":{},\"total\":{},\"u\":{},\"r\":{},\"p\":{},\"steps\":{},\"samples\":{},\"drs\":{},\"enabled\":{},\"segs\":{},\"rays\":{},\"navFlows\":{},\"navCells\":{},\"animActive\":{},\"physCalls\":{}}}",
+            "{{\"fps\":{},\"low1\":{},\"total\":{},\"u\":{},\"r\":{},\"p\":{},\"steps\":{},\"samples\":{},\"drs\":{},\"enabled\":{},\"segs\":{},\"rays\":{},\"navFlows\":{},\"navCells\":{},\"animActive\":{},\"physCalls\":{},\"noiseCalls\":{},\"steerAgents\":{},\"fsmMachines\":{}}}",
             jnum(round_to(self.time.fps, 1)),
             jnum(p.low1_fps),
             jnum(round_to(a.total, 1)),
@@ -654,7 +798,10 @@ impl Engine {
             self.nav.flows,
             self.nav.last_visited,
             self.anim.active(),
-            self.physics.stats.calls
+            self.physics.stats.calls,
+            self.noise.stats.calls,
+            self.steer.count(),
+            self.fsm.machines.len()
         )
     }
 
@@ -663,7 +810,7 @@ impl Engine {
         // 载体内核形态：APK = JNI + liblvengine.so；浏览器 = 内嵌 lvengine.wasm（同一份 Rust 代码的 wasm32 构建）
         let (kind, lib) = if cfg!(target_arch = "wasm32") { ("wasm", "lvengine.wasm") } else { ("jni", "liblvengine.so") };
         format!(
-            "{{\"version\":{},\"lib\":{},\"kind\":{},\"abi\":{},\"core\":\"rust\",\"fps\":{},\"frame\":{},\"samples\":{},\"avgMs\":{{\"update\":{},\"render\":{},\"present\":{},\"total\":{}}},\"lastSteps\":{},\"drs\":{},\"pacing\":{},\"fixedStepMs\":{},\"maxSteps\":{},\"running\":{},\"scene\":{},\"sceneLabel\":{},\"playing\":{},\"active\":{},\"points\":{},\"rng\":{},\"query\":{},\"nav\":{},\"camera\":{},\"input\":{},\"anim\":{},\"physics\":{}}}",
+            "{{\"version\":{},\"lib\":{},\"kind\":{},\"abi\":{},\"core\":\"rust\",\"fps\":{},\"frame\":{},\"samples\":{},\"avgMs\":{{\"update\":{},\"render\":{},\"present\":{},\"total\":{}}},\"lastSteps\":{},\"drs\":{},\"pacing\":{},\"fixedStepMs\":{},\"maxSteps\":{},\"running\":{},\"scene\":{},\"sceneLabel\":{},\"playing\":{},\"active\":{},\"points\":{},\"rng\":{},\"query\":{},\"nav\":{},\"camera\":{},\"input\":{},\"anim\":{},\"physics\":{},\"noise\":{},\"steer\":{},\"fsm\":{}}}",
             jstr(VERSION),
             jstr(lib),
             jstr(kind),
@@ -692,7 +839,10 @@ impl Engine {
             self.cam_stats_json(),
             self.input_stats_json(),
             self.anim_stats_json(),
-            self.phys_stats_json()
+            self.phys_stats_json(),
+            self.noise_stats_json(),
+            self.steer_stats_json(),
+            self.fsm_stats_json()
         )
     }
 
@@ -939,6 +1089,56 @@ impl Engine {
             };
             items.push((String::from("网格寻路（Rust）"), ok, detail));
         }
+        // 程序化噪声（v1.6.0）：纯函数演练
+        {
+            let v = crate::noise::value2(3.3, 4.7, 9);
+            let p = crate::noise::perlin2(3.3, 4.7, 9);
+            let f4 = crate::noise::fbm2(3.3, 4.7, 9, 4, 2.0, 0.5);
+            let w = crate::noise::worley2(3.3, 4.7, 9);
+            let ok = (0.0..1.0).contains(&v) && p.abs() <= 1.0 && f4.abs() <= 1.0 && w >= 0.0 && w < 2.0 && (crate::noise::perlin2(3.0, 5.0, 9)).abs() < 1e-12;
+            items.push((
+                String::from("程序化噪声（Rust）"),
+                ok,
+                format!("value={:.3} · perlin={:.3} · fbm4={:.3} · worley={:.3} · 已调用 {} 次", v, p, f4, w, self.noise.stats.calls),
+            ));
+        }
+        // 转向群集（v1.6.0）：独立小池演练（不改引擎群集池）
+        {
+            let mut ss = SteerSystem::new();
+            let sid = ss.add(0.0, 0.0, 0.0, 0.0, 100.0, 1000.0, 0);
+            ss.set_target(sid, 500.0, 0.0);
+            ss.set_flags(sid, crate::steer::ATT_SEEK);
+            let mut dq = crate::physics::test_world(&[], &[], 1000.0, 600.0);
+            ss.step(&mut dq, 1.0 / 60.0);
+            let vx = ss.vel(sid).0;
+            let ok = (vx - 100.0 / 60.0).abs() < 1e-9;
+            items.push((
+                String::from("转向群集（Rust）"),
+                ok,
+                format!("演练：seek 1 帧 vx={:.3}（上限 1.667）· 活跃智能体 {}", vx, self.steer.count()),
+            ));
+        }
+        // 状态机（v1.6.0）：独立小机演练（不改引擎状态机池）
+        {
+            let mut ff = FsmSystem::new();
+            let mid = ff.create();
+            let a = ff.add_state(mid, -1.0);
+            let b = ff.add_state(mid, -1.0);
+            let gv = ff.add_var(mid, 0.0);
+            let _ = ff.add_transition(mid, a, b, 7, -1, 0, 0.0);
+            let _ = ff.add_transition(mid, b, a, crate::fsm::EVENT_ALWAYS, gv, crate::fsm::OP_GE, 1.0);
+            ff.set_state(mid, a);
+            let s1 = ff.fire(mid, 7);
+            ff.set_var(mid, gv, 1.5);
+            let s2 = ff.tick(mid, 0.016);
+            let ok = s1 == b && s2 == a && ff.current(mid) == a;
+            items.push((
+                String::from("状态机（Rust）"),
+                ok,
+                format!("演练：idle --e7--> chase --var≥1--> idle · 切换 {} 次 · 状态机 {}", ff.stats.taken, self.fsm.machines.len()),
+            ));
+        }
+
 
         let mut out = String::from("[");
         for (i, (name, ok, detail)) in items.iter().enumerate() {
@@ -1114,7 +1314,7 @@ mod tests {
         }
         let s = e.selftest_json();
         assert!(!s.contains("\"ok\":false"), "selfest 应全部通过: {}", s);
-        assert_eq!(s.matches("\"ok\":true").count(), 14);
+        assert_eq!(s.matches("\"ok\":true").count(), 17);
     }
 
     #[test]
@@ -1241,7 +1441,7 @@ mod tests {
         e.tick(16.7, 0, 1.0, 1.0, 1.0);
         let s0 = e.selftest_json();
         assert!(!s0.contains("\"ok\":false"), "{}", s0);
-        assert_eq!(s0.matches("\"ok\":true").count(), 14);
+        assert_eq!(s0.matches("\"ok\":true").count(), 17);
         assert!(s0.contains("尚未烘焙") && s0.contains("未配置") && s0.contains("0 个动作"), "{}", s0);
         // 活动状态
         e.col_begin(160.0, 40.0, 640.0, 640.0);
@@ -1257,7 +1457,7 @@ mod tests {
         e.input_key_down("KeyW");
         let s1 = e.selftest_json();
         assert!(!s1.contains("\"ok\":false"), "{}", s1);
-        assert_eq!(s1.matches("\"ok\":true").count(), 14);
+        assert_eq!(s1.matches("\"ok\":true").count(), 17);
         assert!(s1.contains("网格 20×20") && s1.contains("2 个动作 · 2 个绑定键"), "{}", s1);
     }
 

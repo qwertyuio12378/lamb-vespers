@@ -864,3 +864,415 @@ pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeNavPathSta
     let s = with_engine(String::from("{}"), |e| e.nav_path_stats_json());
     to_jstring(&mut env, s)
 }
+
+// ————————————————————————— v1.6.0：程序化噪声（noise.rs） —————————————————————————
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeNoiseValue<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    x: jdouble,
+    y: jdouble,
+    seed: jint,
+) -> jdouble {
+    with_engine(0.0, |e| e.noise_value(x, y, seed))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeNoisePerlin<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    x: jdouble,
+    y: jdouble,
+    seed: jint,
+) -> jdouble {
+    with_engine(0.0, |e| e.noise_perlin(x, y, seed))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeNoiseFbm<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    x: jdouble,
+    y: jdouble,
+    seed: jint,
+    octaves: jint,
+    lacunarity: jdouble,
+    gain: jdouble,
+) -> jdouble {
+    with_engine(0.0, |e| e.noise_fbm(x, y, seed, octaves, lacunarity, gain))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeNoiseRidged<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    x: jdouble,
+    y: jdouble,
+    seed: jint,
+    octaves: jint,
+    lacunarity: jdouble,
+    gain: jdouble,
+) -> jdouble {
+    with_engine(0.0, |e| e.noise_ridged(x, y, seed, octaves, lacunarity, gain))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeNoiseBillow<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    x: jdouble,
+    y: jdouble,
+    seed: jint,
+    octaves: jint,
+    lacunarity: jdouble,
+    gain: jdouble,
+) -> jdouble {
+    with_engine(0.0, |e| e.noise_billow(x, y, seed, octaves, lacunarity, gain))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeNoiseWorley<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    x: jdouble,
+    y: jdouble,
+    seed: jint,
+) -> jdouble {
+    with_engine(0.0, |e| e.noise_worley(x, y, seed))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeNoiseStats<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jstring {
+    let s = with_engine(String::from("{}"), |e| e.noise_stats_json());
+    to_jstring(&mut env, s)
+}
+
+// ————————————————————————— v1.6.0：转向与群集（steer.rs） —————————————————————————
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeSteerAdd<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    x: jdouble,
+    y: jdouble,
+    vx: jdouble,
+    vy: jdouble,
+    max_speed: jdouble,
+    max_force: jdouble,
+    group: jint,
+) -> jint {
+    with_engine(-1, |e| e.steer_add(x, y, vx, vy, max_speed, max_force, group))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeSteerRemove<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    id: jint,
+) -> jint {
+    with_engine(0, |e| e.steer_remove(id))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeSteerClear<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jint {
+    with_engine(0, |e| e.steer_clear())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeSteerCount<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jint {
+    with_engine(0, |e| e.steer_count())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeSteerSetTarget<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    id: jint,
+    tx: jdouble,
+    ty: jdouble,
+) -> jint {
+    with_engine(0, |e| e.steer_set_target(id, tx, ty))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeSteerSetFlags<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    id: jint,
+    flags: jint,
+) -> jint {
+    with_engine(0, |e| e.steer_set_flags(id, flags as u32))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeSteerSetParams<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    id: jint,
+    radius: jdouble,
+    arrive_slow: jdouble,
+    avoid_look: jdouble,
+) -> jint {
+    with_engine(0, |e| e.steer_set_params(id, radius, arrive_slow, avoid_look))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeSteerSeed<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    s: jdouble,
+) -> jint {
+    with_engine(0, |e| e.steer_seed(s))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeSteerStep<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    dt: jdouble,
+) -> jint {
+    with_engine(-1, |e| e.steer_step(dt))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeSteerX<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    id: jint,
+) -> jdouble {
+    with_engine(f64::NAN, |e| e.steer_x(id))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeSteerY<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    id: jint,
+) -> jdouble {
+    with_engine(f64::NAN, |e| e.steer_y(id))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeSteerVx<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    id: jint,
+) -> jdouble {
+    with_engine(f64::NAN, |e| e.steer_vx(id))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeSteerVy<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    id: jint,
+) -> jdouble {
+    with_engine(f64::NAN, |e| e.steer_vy(id))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeSteerAgent<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    id: jint,
+) -> jstring {
+    let s = with_engine(String::from("{}"), |e| e.steer_agent_json(id));
+    to_jstring(&mut env, s)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeSteerDump<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jstring {
+    let s = with_engine(String::from("{\"agents\":[]}"), |e| e.steer_dump_json());
+    to_jstring(&mut env, s)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeSteerStats<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jstring {
+    let s = with_engine(String::from("{}"), |e| e.steer_stats_json());
+    to_jstring(&mut env, s)
+}
+
+// ————————————————————————— v1.6.0：有限状态机（fsm.rs） —————————————————————————
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeFsmCreate<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jint {
+    with_engine(-1, |e| e.fsm_create())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeFsmDestroy<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    mid: jint,
+) -> jint {
+    with_engine(0, |e| e.fsm_destroy(mid))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeFsmClear<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    mid: jint,
+) -> jint {
+    with_engine(0, |e| e.fsm_clear(mid))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeFsmAddState<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    mid: jint,
+    timeout: jdouble,
+) -> jint {
+    with_engine(-1, |e| e.fsm_add_state(mid, timeout))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeFsmAddTransition<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    mid: jint,
+    from: jint,
+    to: jint,
+    event: jint,
+    var: jint,
+    op: jint,
+    threshold: jdouble,
+) -> jint {
+    with_engine(-1, |e| e.fsm_add_transition(mid, from, to, event, var, op, threshold))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeFsmAddVar<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    mid: jint,
+    init: jdouble,
+) -> jint {
+    with_engine(-1, |e| e.fsm_add_var(mid, init))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeFsmSetVar<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    mid: jint,
+    vid: jint,
+    val: jdouble,
+) -> jint {
+    with_engine(0, |e| e.fsm_set_var(mid, vid, val))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeFsmGetVar<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    mid: jint,
+    vid: jint,
+) -> jdouble {
+    with_engine(f64::NAN, |e| e.fsm_get_var(mid, vid))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeFsmSetState<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    mid: jint,
+    sid: jint,
+) -> jint {
+    with_engine(-1, |e| e.fsm_set_state(mid, sid))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeFsmFire<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    mid: jint,
+    event: jint,
+) -> jint {
+    with_engine(-1, |e| e.fsm_fire(mid, event))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeFsmTick<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    mid: jint,
+    dt: jdouble,
+) -> jint {
+    with_engine(-1, |e| e.fsm_tick(mid, dt))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeFsmCurrent<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    mid: jint,
+) -> jint {
+    with_engine(-1, |e| e.fsm_current(mid))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeFsmStateTime<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    mid: jint,
+) -> jdouble {
+    with_engine(f64::NAN, |e| e.fsm_state_time(mid))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeFsmStateCount<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    mid: jint,
+) -> jint {
+    with_engine(-1, |e| e.fsm_state_count(mid))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeFsmMachine<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    mid: jint,
+) -> jstring {
+    let s = with_engine(String::from("{}"), |e| e.fsm_machine_json(mid));
+    to_jstring(&mut env, s)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeFsmDump<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jstring {
+    let s = with_engine(String::from("{\"machines\":[]}"), |e| e.fsm_dump_json());
+    to_jstring(&mut env, s)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeFsmStats<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jstring {
+    let s = with_engine(String::from("{}"), |e| e.fsm_stats_json());
+    to_jstring(&mut env, s)
+}

@@ -488,6 +488,212 @@ public final class LVNativeBridge {
         return LOADED ? nativeNavPathStats() : "{}";
     }
 
+    // —— 程序化噪声（v1.6.0，Rust noise.rs）——
+
+    @JavascriptInterface
+    public double noiseValue(double x, double y, int seed) {
+        return LOADED ? nativeNoiseValue(x, y, seed, 0, 0, 0) : 0;
+    }
+
+    @JavascriptInterface
+    public double noisePerlin(double x, double y, int seed) {
+        return LOADED ? nativeNoisePerlin(x, y, seed, 0, 0, 0) : 0;
+    }
+
+    @JavascriptInterface
+    public double noiseFbm(double x, double y, int seed, int octaves, double lacunarity, double gain) {
+        return LOADED ? nativeNoiseFbm(x, y, seed, octaves, lacunarity, gain) : 0;
+    }
+
+    @JavascriptInterface
+    public double noiseRidged(double x, double y, int seed, int octaves, double lacunarity, double gain) {
+        return LOADED ? nativeNoiseRidged(x, y, seed, octaves, lacunarity, gain) : 0;
+    }
+
+    @JavascriptInterface
+    public double noiseBillow(double x, double y, int seed, int octaves, double lacunarity, double gain) {
+        return LOADED ? nativeNoiseBillow(x, y, seed, octaves, lacunarity, gain) : 0;
+    }
+
+    @JavascriptInterface
+    public double noiseWorley(double x, double y, int seed) {
+        return LOADED ? nativeNoiseWorley(x, y, seed) : 0;
+    }
+
+    @JavascriptInterface
+    public String noiseStats() {
+        return LOADED ? nativeNoiseStats() : "{}";
+    }
+
+    // —— 转向与群集（v1.6.0，Rust steer.rs）——
+
+    @JavascriptInterface
+    public int steerAdd(double x, double y, double vx, double vy, double maxSpeed, double maxForce, int group) {
+        return LOADED ? nativeSteerAdd(x, y, vx, vy, maxSpeed, maxForce, group) : -1;
+    }
+
+    @JavascriptInterface
+    public int steerRemove(int id) {
+        return LOADED ? nativeSteerRemove(id) : 0;
+    }
+
+    @JavascriptInterface
+    public int steerClear() {
+        return LOADED ? nativeSteerClear() : 0;
+    }
+
+    @JavascriptInterface
+    public int steerCount() {
+        return LOADED ? nativeSteerCount() : 0;
+    }
+
+    @JavascriptInterface
+    public int steerSetTarget(int id, double tx, double ty) {
+        return LOADED ? nativeSteerSetTarget(id, tx, ty) : 0;
+    }
+
+    @JavascriptInterface
+    public int steerSetFlags(int id, int flags) {
+        return LOADED ? nativeSteerSetFlags(id, flags) : 0;
+    }
+
+    @JavascriptInterface
+    public int steerSetParams(int id, double radius, double arriveSlow, double avoidLook) {
+        return LOADED ? nativeSteerSetParams(id, radius, arriveSlow, avoidLook) : 0;
+    }
+
+    @JavascriptInterface
+    public int steerSeed(double s) {
+        return LOADED ? nativeSteerSeed(s) : 0;
+    }
+
+    @JavascriptInterface
+    public int steerStep(double dt) {
+        return LOADED ? nativeSteerStep(dt) : -1;
+    }
+
+    @JavascriptInterface
+    public double steerX(int id) {
+        return LOADED ? nativeSteerX(id) : Double.NaN;
+    }
+
+    @JavascriptInterface
+    public double steerY(int id) {
+        return LOADED ? nativeSteerY(id) : Double.NaN;
+    }
+
+    @JavascriptInterface
+    public double steerVx(int id) {
+        return LOADED ? nativeSteerVx(id) : Double.NaN;
+    }
+
+    @JavascriptInterface
+    public double steerVy(int id) {
+        return LOADED ? nativeSteerVy(id) : Double.NaN;
+    }
+
+    @JavascriptInterface
+    public String steerAgent(int id) {
+        return LOADED ? nativeSteerAgent(id) : "{}";
+    }
+
+    @JavascriptInterface
+    public String steerDump() {
+        return LOADED ? nativeSteerDump() : "{\"agents\":[]}";
+    }
+
+    @JavascriptInterface
+    public String steerStats() {
+        return LOADED ? nativeSteerStats() : "{}";
+    }
+
+    // —— 有限状态机（v1.6.0，Rust fsm.rs）——
+
+    @JavascriptInterface
+    public int fsmCreate() {
+        return LOADED ? nativeFsmCreate() : -1;
+    }
+
+    @JavascriptInterface
+    public int fsmDestroy(int mid) {
+        return LOADED ? nativeFsmDestroy(mid) : 0;
+    }
+
+    @JavascriptInterface
+    public int fsmClear(int mid) {
+        return LOADED ? nativeFsmClear(mid) : 0;
+    }
+
+    @JavascriptInterface
+    public int fsmAddState(int mid, double timeout) {
+        return LOADED ? nativeFsmAddState(mid, timeout) : -1;
+    }
+
+    @JavascriptInterface
+    public int fsmAddTransition(int mid, int from, int to, int event, int var, int op, double threshold) {
+        return LOADED ? nativeFsmAddTransition(mid, from, to, event, var, op, threshold) : -1;
+    }
+
+    @JavascriptInterface
+    public int fsmAddVar(int mid, double init) {
+        return LOADED ? nativeFsmAddVar(mid, init) : -1;
+    }
+
+    @JavascriptInterface
+    public int fsmSetVar(int mid, int vid, double val) {
+        return LOADED ? nativeFsmSetVar(mid, vid, val) : 0;
+    }
+
+    @JavascriptInterface
+    public double fsmGetVar(int mid, int vid) {
+        return LOADED ? nativeFsmGetVar(mid, vid) : Double.NaN;
+    }
+
+    @JavascriptInterface
+    public int fsmSetState(int mid, int sid) {
+        return LOADED ? nativeFsmSetState(mid, sid) : -1;
+    }
+
+    @JavascriptInterface
+    public int fsmFire(int mid, int event) {
+        return LOADED ? nativeFsmFire(mid, event) : -1;
+    }
+
+    @JavascriptInterface
+    public int fsmTick(int mid, double dt) {
+        return LOADED ? nativeFsmTick(mid, dt) : -1;
+    }
+
+    @JavascriptInterface
+    public int fsmCurrent(int mid) {
+        return LOADED ? nativeFsmCurrent(mid) : -1;
+    }
+
+    @JavascriptInterface
+    public double fsmStateTime(int mid) {
+        return LOADED ? nativeFsmStateTime(mid) : Double.NaN;
+    }
+
+    @JavascriptInterface
+    public int fsmStateCount(int mid) {
+        return LOADED ? nativeFsmStateCount(mid) : -1;
+    }
+
+    @JavascriptInterface
+    public String fsmMachine(int mid) {
+        return LOADED ? nativeFsmMachine(mid) : "{}";
+    }
+
+    @JavascriptInterface
+    public String fsmDump() {
+        return LOADED ? nativeFsmDump() : "{\"machines\":[]}";
+    }
+
+    @JavascriptInterface
+    public String fsmStats() {
+        return LOADED ? nativeFsmStats() : "{}";
+    }
+
 
     // ---------------------------------------------------------------- JNI（Rust: rust/lvengine/src/jni_api.rs）
 
@@ -653,4 +859,87 @@ public final class LVNativeBridge {
     private static native String nativeNavFindPath(double x0, double y0, double x1, double y1, int maxExpand);
 
     private static native String nativeNavPathStats();
+
+    // —— 程序化噪声（v1.6.0，Rust noise.rs）——
+    private static native double nativeNoiseValue(double x, double y, int seed, int octaves, double lacunarity, double gain);
+
+    private static native double nativeNoisePerlin(double x, double y, int seed, int octaves, double lacunarity, double gain);
+
+    private static native double nativeNoiseFbm(double x, double y, int seed, int octaves, double lacunarity, double gain);
+
+    private static native double nativeNoiseRidged(double x, double y, int seed, int octaves, double lacunarity, double gain);
+
+    private static native double nativeNoiseBillow(double x, double y, int seed, int octaves, double lacunarity, double gain);
+
+    private static native double nativeNoiseWorley(double x, double y, int seed);
+
+    private static native String nativeNoiseStats();
+
+    // —— 转向与群集（v1.6.0，Rust steer.rs）——
+    private static native int nativeSteerAdd(double x, double y, double vx, double vy, double maxSpeed, double maxForce, int group);
+
+    private static native int nativeSteerRemove(int id);
+
+    private static native int nativeSteerClear();
+
+    private static native int nativeSteerCount();
+
+    private static native int nativeSteerSetTarget(int id, double tx, double ty);
+
+    private static native int nativeSteerSetFlags(int id, int flags);
+
+    private static native int nativeSteerSetParams(int id, double radius, double arriveSlow, double avoidLook);
+
+    private static native int nativeSteerSeed(double s);
+
+    private static native int nativeSteerStep(double dt);
+
+    private static native double nativeSteerX(int id);
+
+    private static native double nativeSteerY(int id);
+
+    private static native double nativeSteerVx(int id);
+
+    private static native double nativeSteerVy(int id);
+
+    private static native String nativeSteerAgent(int id);
+
+    private static native String nativeSteerDump();
+
+    private static native String nativeSteerStats();
+
+    // —— 有限状态机（v1.6.0，Rust fsm.rs）——
+    private static native int nativeFsmCreate();
+
+    private static native int nativeFsmDestroy(int mid);
+
+    private static native int nativeFsmClear(int mid);
+
+    private static native int nativeFsmAddState(int mid, double timeout);
+
+    private static native int nativeFsmAddTransition(int mid, int from, int to, int event, int var, int op, double threshold);
+
+    private static native int nativeFsmAddVar(int mid, double init);
+
+    private static native int nativeFsmSetVar(int mid, int vid, double val);
+
+    private static native double nativeFsmGetVar(int mid, int vid);
+
+    private static native int nativeFsmSetState(int mid, int sid);
+
+    private static native int nativeFsmFire(int mid, int event);
+
+    private static native int nativeFsmTick(int mid, double dt);
+
+    private static native int nativeFsmCurrent(int mid);
+
+    private static native double nativeFsmStateTime(int mid);
+
+    private static native int nativeFsmStateCount(int mid);
+
+    private static native String nativeFsmMachine(int mid);
+
+    private static native String nativeFsmDump();
+
+    private static native String nativeFsmStats();
 }

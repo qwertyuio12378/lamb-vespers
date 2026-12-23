@@ -14,6 +14,9 @@
 //!     lv_anim_ease/lv_anim_start/lv_anim_tick/lv_anim_value/lv_anim_progress/lv_anim_done/lv_anim_cancel/lv_anim_cancel_group/lv_anim_cancel_all/lv_anim_active/lv_anim_dump/lv_anim_stats
 //!     lv_phys_move/lv_phys_overlap/lv_phys_stats
 //!     lv_nav_find_path/lv_nav_path_stats
+//!     lv_noise_value/lv_noise_perlin/lv_noise_fbm/lv_noise_ridged/lv_noise_billow/lv_noise_worley/lv_noise_stats
+//!     lv_steer_add/lv_steer_remove/lv_steer_clear/lv_steer_count/lv_steer_set_target/lv_steer_set_flags/lv_steer_set_params/lv_steer_seed/lv_steer_step/lv_steer_x/lv_steer_y/lv_steer_vx/lv_steer_vy/lv_steer_agent/lv_steer_dump/lv_steer_stats
+//!     lv_fsm_create/lv_fsm_destroy/lv_fsm_clear/lv_fsm_add_state/lv_fsm_add_transition/lv_fsm_add_var/lv_fsm_set_var/lv_fsm_get_var/lv_fsm_set_state/lv_fsm_fire/lv_fsm_tick/lv_fsm_current/lv_fsm_state_time/lv_fsm_state_count/lv_fsm_machine/lv_fsm_dump/lv_fsm_stats
 //!   lv_call 追加 op：21 animStats / 22 physStats / 23 pathStats
 //!   字符串输入经 INBUF（lv_in_ptr 写入 UTF-8）：前 len 字节读取；lv_input_bind 为 action[0..alen] + code[alen..alen+clen]
 
@@ -662,5 +665,219 @@ pub extern "C" fn lv_nav_find_path(x0: f64, y0: f64, x1: f64, y1: f64, max_expan
 #[no_mangle]
 pub extern "C" fn lv_nav_path_stats() -> i32 {
     let s = with_engine(String::from("{}"), |en| en.nav_path_stats_json());
+    set_out(s)
+}
+
+// ————————————————————————— v1.6.0：程序化噪声（noise.rs） —————————————————————————
+
+#[no_mangle]
+pub extern "C" fn lv_noise_value(x: f64, y: f64, seed: i32) -> f64 {
+    with_engine(0.0, |en| en.noise_value(x, y, seed))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_noise_perlin(x: f64, y: f64, seed: i32) -> f64 {
+    with_engine(0.0, |en| en.noise_perlin(x, y, seed))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_noise_fbm(x: f64, y: f64, seed: i32, octaves: i32, lacunarity: f64, gain: f64) -> f64 {
+    with_engine(0.0, |en| en.noise_fbm(x, y, seed, octaves, lacunarity, gain))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_noise_ridged(x: f64, y: f64, seed: i32, octaves: i32, lacunarity: f64, gain: f64) -> f64 {
+    with_engine(0.0, |en| en.noise_ridged(x, y, seed, octaves, lacunarity, gain))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_noise_billow(x: f64, y: f64, seed: i32, octaves: i32, lacunarity: f64, gain: f64) -> f64 {
+    with_engine(0.0, |en| en.noise_billow(x, y, seed, octaves, lacunarity, gain))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_noise_worley(x: f64, y: f64, seed: i32) -> f64 {
+    with_engine(0.0, |en| en.noise_worley(x, y, seed))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_noise_stats() -> i32 {
+    let s = with_engine(String::from("{}"), |en| en.noise_stats_json());
+    set_out(s)
+}
+
+// ————————————————————————— v1.6.0：转向与群集（steer.rs） —————————————————————————
+
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn lv_steer_add(x: f64, y: f64, vx: f64, vy: f64, max_speed: f64, max_force: f64, group: i32) -> i32 {
+    with_engine(-1, |en| en.steer_add(x, y, vx, vy, max_speed, max_force, group))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_steer_remove(id: i32) -> i32 {
+    with_engine(0, |en| en.steer_remove(id))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_steer_clear() -> i32 {
+    with_engine(0, |en| en.steer_clear())
+}
+
+#[no_mangle]
+pub extern "C" fn lv_steer_count() -> i32 {
+    with_engine(0, |en| en.steer_count())
+}
+
+#[no_mangle]
+pub extern "C" fn lv_steer_set_target(id: i32, tx: f64, ty: f64) -> i32 {
+    with_engine(0, |en| en.steer_set_target(id, tx, ty))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_steer_set_flags(id: i32, flags: i32) -> i32 {
+    with_engine(0, |en| en.steer_set_flags(id, flags as u32))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_steer_set_params(id: i32, radius: f64, arrive_slow: f64, avoid_look: f64) -> i32 {
+    with_engine(0, |en| en.steer_set_params(id, radius, arrive_slow, avoid_look))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_steer_seed(s: f64) -> i32 {
+    with_engine(0, |en| en.steer_seed(s))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_steer_step(dt: f64) -> i32 {
+    with_engine(-1, |en| en.steer_step(dt))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_steer_x(id: i32) -> f64 {
+    with_engine(f64::NAN, |en| en.steer_x(id))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_steer_y(id: i32) -> f64 {
+    with_engine(f64::NAN, |en| en.steer_y(id))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_steer_vx(id: i32) -> f64 {
+    with_engine(f64::NAN, |en| en.steer_vx(id))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_steer_vy(id: i32) -> f64 {
+    with_engine(f64::NAN, |en| en.steer_vy(id))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_steer_agent(id: i32) -> i32 {
+    let s = with_engine(String::from("{}"), |en| en.steer_agent_json(id));
+    set_out(s)
+}
+
+#[no_mangle]
+pub extern "C" fn lv_steer_dump() -> i32 {
+    let s = with_engine(String::from("{\"agents\":[]}"), |en| en.steer_dump_json());
+    set_out(s)
+}
+
+#[no_mangle]
+pub extern "C" fn lv_steer_stats() -> i32 {
+    let s = with_engine(String::from("{}"), |en| en.steer_stats_json());
+    set_out(s)
+}
+
+// ————————————————————————— v1.6.0：有限状态机（fsm.rs） —————————————————————————
+
+#[no_mangle]
+pub extern "C" fn lv_fsm_create() -> i32 {
+    with_engine(-1, |en| en.fsm_create())
+}
+
+#[no_mangle]
+pub extern "C" fn lv_fsm_destroy(mid: i32) -> i32 {
+    with_engine(0, |en| en.fsm_destroy(mid))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_fsm_clear(mid: i32) -> i32 {
+    with_engine(0, |en| en.fsm_clear(mid))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_fsm_add_state(mid: i32, timeout: f64) -> i32 {
+    with_engine(-1, |en| en.fsm_add_state(mid, timeout))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_fsm_add_transition(mid: i32, from: i32, to: i32, event: i32, var: i32, op: i32, threshold: f64) -> i32 {
+    with_engine(-1, |en| en.fsm_add_transition(mid, from, to, event, var, op, threshold))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_fsm_add_var(mid: i32, init: f64) -> i32 {
+    with_engine(-1, |en| en.fsm_add_var(mid, init))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_fsm_set_var(mid: i32, vid: i32, val: f64) -> i32 {
+    with_engine(0, |en| en.fsm_set_var(mid, vid, val))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_fsm_get_var(mid: i32, vid: i32) -> f64 {
+    with_engine(f64::NAN, |en| en.fsm_get_var(mid, vid))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_fsm_set_state(mid: i32, sid: i32) -> i32 {
+    with_engine(-1, |en| en.fsm_set_state(mid, sid))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_fsm_fire(mid: i32, event: i32) -> i32 {
+    with_engine(-1, |en| en.fsm_fire(mid, event))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_fsm_tick(mid: i32, dt: f64) -> i32 {
+    with_engine(-1, |en| en.fsm_tick(mid, dt))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_fsm_current(mid: i32) -> i32 {
+    with_engine(-1, |en| en.fsm_current(mid))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_fsm_state_time(mid: i32) -> f64 {
+    with_engine(f64::NAN, |en| en.fsm_state_time(mid))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_fsm_state_count(mid: i32) -> i32 {
+    with_engine(-1, |en| en.fsm_state_count(mid))
+}
+
+#[no_mangle]
+pub extern "C" fn lv_fsm_machine(mid: i32) -> i32 {
+    let s = with_engine(String::from("{}"), |en| en.fsm_machine_json(mid));
+    set_out(s)
+}
+
+#[no_mangle]
+pub extern "C" fn lv_fsm_dump() -> i32 {
+    let s = with_engine(String::from("{\"machines\":[]}"), |en| en.fsm_dump_json());
+    set_out(s)
+}
+
+#[no_mangle]
+pub extern "C" fn lv_fsm_stats() -> i32 {
+    let s = with_engine(String::from("{}"), |en| en.fsm_stats_json());
     set_out(s)
 }

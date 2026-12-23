@@ -1,4 +1,4 @@
-# LVEngine v1.5.0 —— 商用引擎技术文档
+# LVEngine v1.6.0 —— 商用引擎技术文档
 
 > LVEngine 是《血羔晚祷 · LAMB VESPERS》背后的**自研 2D 游戏引擎**。内核用 Rust 编写（零 unsafe 依赖、std only，Android 侧仅加 `jni` crate），经两条桥同时服务两种运行载体：
 > - **Web / WebView**：`wasm32-unknown-unknown` → `lvengine.wasm`（内嵌进 `index.html`，base64 单文件零外部请求）
@@ -16,16 +16,16 @@
 └───────────────────────────────────────────┬───────────────────────────────────────────────────────────┘
                                             │  window.LVEngine  (src/engine.js · 门面 + 模块注册表 + 双桥适配)
                      ┌──────────────────────┴──────────────────────┐
-                     │            LVNativeBridge.java              │  Android WebView @JavascriptInterface（82 个方法）
+                     │            LVNativeBridge.java              │  Android WebView @JavascriptInterface（122 个方法）
                      └──────────────────────┬──────────────────────┘
               ┌─────────────────────────────┴─────────────────────────────┐
               │   lvengine.wasm（WebView 内嵌）     liblvengine.so（JNI，2 ABI）│
               └─────────────────────────────┬─────────────────────────────┘
-                                            │  同一份 Rust 内核（rust/lvengine，102 项单测）
-  time / drs / pacing / profiler / scenes / rng / hash / query / nav(流场+A*) / camera / input / anim / physics / engine 状态机 / JSON 协议
+                                            │  同一份 Rust 内核（rust/lvengine，126 项单测）
+  time / drs / pacing / profiler / scenes / rng / hash / query / nav(流场+A*) / camera / input / anim / physics / noise / steer / fsm / engine 状态机 / JSON 协议
 ```
 
-## 2. 模块清单（`LVEngine.modules()` 共 15 个）
+## 2. 模块清单（`LVEngine.modules()` 共 18 个）
 
 | 模块 | 版本 | 说明 |
 | --- | --- | --- |
@@ -47,14 +47,17 @@
 | `input` | 1.4.0 | 输入映射（动作-键位独占绑定 / 按下-松开边沿 / 摇杆死区与曲线整形） |
 | `anim` | **1.5.0** | 补间动画（512 容量 Tween 池 / 14 种缓动 / delay / yoyo / loop / 分组取消） |
 | `physics` | **1.5.0** | 运动学圆体碰撞求解（≤7px 子步 / 2 遍顺序推出 / 边界钳制 / 最深穿透探测） |
+| `noise` | **1.6.0** | 程序化噪声（Rust `noise.rs`）：value / Perlin / fBm / ridged / billow / Worley |
+| `steer` | **1.6.0** | 转向与群集（Rust `steer.rs`）：512 智能体池 / SEEK·FLEE·ARRIVE·WANDER·SEPARATION·ALIGNMENT·COHESION·AVOID |
+| `fsm` | **1.6.0** | 有限状态机（Rust `fsm.rs`）：16 台 × 32 状态 × 128 转移 × 16 变量 / 事件 / 每帧守卫 / 超时 |
 
-> `LVEngine.selftest()` 共 **33** 项（Rust 侧 14 项 + 原生内核 1 项 + 引擎子系统 18 项），`LVEngine.info()` 返回完整快照。
+> `LVEngine.selftest()` 共 **39** 项（Rust 侧 17 项 + 原生内核 1 项 + 引擎子系统 21 项），`LVEngine.info()` 返回完整快照。
 
 ## 3. Rust 内核（`rust/lvengine`）
 
 | 文件 | 职责 | 关键常量 |
 | --- | --- | --- |
-| `lib.rs` | 版本（`VERSION = "1.5.0"`、`version_code() = 10500`）、模块导出 | — |
+| `lib.rs` | 版本（`VERSION = "1.6.0"`、`version_code() = 10600`）、模块导出 | — |
 | `engine.rs` | 每帧状态机 + 子系统聚合 + 全部 JSON 协议（`overlay_json / info_json / selftest_json` 等） | — |
 | `time.rs` | 固定步时钟 + 帧率上限截止时刻累加器 | `STEP = 1/60`、`MAX_STEPS 4` |
 | `drs.rs` | 动态分辨率状态机 | `MIN 0.55 / MAX 1.0`、窗口 30 帧 |
@@ -69,8 +72,11 @@
 | `input.rs` | 输入映射 | `MAX_ACTIONS 24`、`MAX_KEYS 32`、`DEFAULT_DZ 0.16`、`DEFAULT_CURVE 1.25` |
 | `anim.rs` | 补间动画（v1.5.0） | `MAX_TWEENS 512`、`EASE_COUNT 14`、`LOOP_INF -1`、`MAX_LAP_STEPS 64` |
 | `physics.rs` | 运动学圆体碰撞求解（v1.5.0） | `MAX_SUBSTEP_PX 7`、`MAX_SUBSTEPS 4096`、`RESOLVE_PASSES 2` |
-| `wasm_api.rs` | wasm C ABI（`lv_*` 导出 + `lv_call(op)` JSON 通道；v1.5.0 增 17 个导出 + op 21/22/23） | wasm 170738 B / 内嵌 b64 227652 字符 |
-| `jni_api.rs` | 79 个 `Java_com_lambvespers_game_LVNativeBridge_native*` | — |
+| `noise.rs` | 程序化噪声（v1.6.0）：`hash_u32 / value2 / perlin2 / fbm2 / ridged2 / billow2 / worley2` + `Noise` 统计门面 | `MAX_OCTAVES 8` |
+| `steer.rs` | 转向与群集（v1.6.0）：`SteerSystem`（512 智能体池、8 种行为位掩码、邻居查询、AVOID 走 `QueryWorld` 射线） | `MAX_STEER_AGENTS 512`、`ATT_SEEK 1 … ATT_AVOID 128` |
+| `fsm.rs` | 有限状态机（v1.6.0）：`FsmSystem`（事件/每帧守卫/超时、变量、通配 from、JSON dump/stats） | `MAX_FSM_MACHINES 16`、`STATES 32`、`TRANSITIONS 128`、`VARS 16` |
+| `wasm_api.rs` | wasm C ABI（`lv_*` 导出 + `lv_call(op)` JSON 通道；v1.6.0 增 40 个导出：`lv_noise_*` 7 / `lv_steer_*` 16 / `lv_fsm_*` 17） | wasm 197589 B / 内嵌 b64 263452 字符 |
+| `jni_api.rs` | 119 个 `Java_com_lambvespers_game_LVNativeBridge_native*`（v1.6.0 +40） | — |
 
 ## 4. 子系统 API 参考（JS 门面）
 
@@ -180,6 +186,59 @@ LVEngine.nav.pathStats()            // { paths, lastLen, lastSteps, lastExpanded
 - **拉直**：从精确起点贪心连到 DDA 视线（对角穿越要求两个正交邻格皆自由）最远的格中心，终点格原本自由时末路点用精确 `(x1,y1)`，否则用最近自由格中心；`len` 为拉直后路点数，`rawLen` 为 A* 原始格数（`steps = rawLen − 1`；同格直接 `len=1, steps=0, expanded=0, waypoints=[[x1,y1]]`），`cost` 为 A* 最优代价（同格 0）。
 - **接入**：引擎级寻路服务，游戏侧可按需调用（`nav.pathStats()` 计入 `info().nav`）。
 
+### 4.7 `LVEngine.noise` —— 程序化噪声（Rust `noise.rs`）
+
+```js
+LVEngine.noise.maxOctaves                     // 8
+LVEngine.noise.value2(x, y, seed)             // 值噪声 [0,1)
+LVEngine.noise.perlin2(x, y, seed)            // 梯度噪声 [-1,1]（整数格点为 0）
+LVEngine.noise.fbm2(x, y, seed, { octaves, lacunarity, gain })      // 分形布朗运动，默认 4 / 2 / 0.5，octaves 上限 8
+LVEngine.noise.ridged2(x, y, seed, opts)      // 脊状分形 [0,1]
+LVEngine.noise.billow2(x, y, seed, opts)      // 团状分形 [0,1]
+LVEngine.noise.worley2(x, y, seed)            // 细胞（Worley F1）距离
+LVEngine.noise.stats()                        // { calls, value, perlin, fbm, ridged, billow, worley, maxOctaves, js:{calls} }
+```
+
+- 哈希：`hash_u32`（0x9E3779B1 / 0x7FEB352D / 0x85EBCA77 / 0x846CA68B 混淆），每倍频 seed 派生 `seed + i·131`；`lacunarity<=0 → 2`、`gain<=0 → 0.5`、`gain` 上限 1。确定性纯函数：同参数逐位可复现，JS 位运算镜像逐点对拍误差 ≤1e-9。
+
+### 4.8 `LVEngine.steer` —— 转向与群集（Rust `steer.rs`）
+
+```js
+LVEngine.steer.ATT                           // { seek:1, flee:2, arrive:4, wander:8, separation:16, alignment:32, cohesion:64, avoid:128 }
+LVEngine.steer.capacity                      // 512
+LVEngine.steer.add(x, y, vx, vy, maxSpeed, maxForce, group) // → id(>=1)；非法参数（NaN/Inf、maxSpeed<=0、maxForce<0）→ -1
+LVEngine.steer.remove(id) / clear() / count()
+LVEngine.steer.setTarget(id, tx, ty)         // 设目标点；返回 1/0
+LVEngine.steer.setFlags(id, mask)            // 行为位掩码；返回 1/0
+LVEngine.steer.setParams(id, { radius, arriveSlow, avoidLook }) // 非法字段忽略保留原值；返回 1/0
+LVEngine.steer.seed(s)                       // 播种游走随机源（SplitMix64）
+LVEngine.steer.step(dt)                      // 推进全部智能体 → 本次推进数；dt 非法 → -1 且不计步
+LVEngine.steer.x(id) / y(id) / vx(id) / vy(id) / agent(id) / all() / stats()
+```
+
+- **行为优先级**：`ARRIVE > SEEK > FLEE`（多个目标类行为同时点亮时只取最高者）；`WANDER` 每帧 `angle += (rng·2−1)·2.4·dt`，期望速度 = 朝向·maxSpeed + 圆偏移；`SEPARATION / ALIGNMENT / COHESION` 仅在同 group（且 group ≥ 0）的邻居半径内生效；`AVOID` 沿速度方向做 `QueryWorld` 射线（探测长度 `avoidLook`），命中则沿法线 `(-nx,-ny)` 推开。
+- **积分**：每力先 clamp 到 `maxForce`，合力再 clamp；积分后速度 clamp 到 `maxSpeed`；`add` 时游走初角从自身随机源抽取（id 递增不复用）。
+- **agent(id) 字段（17 个）**：`id, group, flags, x, y, vx, vy, speed, maxSpeed, maxForce, neighborRadius, arriveSlow, avoidLook, wanderAngle, tx, ty, hasTarget`；`stats()` 给 `agents/capacity/add/removed/steps/movedAgents/lookups/avoidHits/wanders/clears/att/js.steps`。
+- **默认参数**：`neighborRadius 120 / arriveSlow 80 / avoidLook 48`。
+
+### 4.9 `LVEngine.fsm` —— 有限状态机（Rust `fsm.rs`）
+
+```js
+LVEngine.fsm.create()                        // → 句柄 { id, states, events, vars, addState, addVar, setVar, getVar, addTransition, setState, fire, tick, current, currentIndex, stateTime, stateCount, machine, dump, destroy }；池满 16 台 → null
+LVEngine.fsm.OP                              // { NONE:0, GE:1, LE:2, GT:3, LT:4, EQ:5, NE:6 }
+LVEngine.fsm.EVENT_ALWAYS / EVENT_TIMEOUT    // 0 / -1
+h.addState(name, timeoutOrOpts)              // → 状态索引 0..31；timeout 单位秒（负数 = 无超时）
+h.addVar(name, init)                         // → 变量索引 0..15
+h.addTransition(from, to, event, { var, op, value }) // from 可为 '*'（通配）；event 为 null → ALWAYS；'@timeout' → TIMEOUT；字符串事件自动映射 id（从 1）
+h.setState(name) / fire(event) / tick(dt)    // fire/tick 返回 1 发生转移 / 0 未转移 / -1 非法
+h.current() / currentIndex() / stateTime() / stateCount()
+h.machine() / dump()                         // 机器 JSON / 全部机器合并 JSON
+LVEngine.fsm.destroy(id) / clear() / stats() // 模块级；stats 给 machines/states/transitions/vars/created/destroyed/entered/taken/fires/ticks/capacity/limits/js.created
+```
+
+- **转移匹配（登记顺序）**：`fire(event)` 匹配 `from == 当前 && (event 或 from 通配)`；`tick(dt)` 先累加 `time += dt`，再按登记顺序找 `event == ALWAYS(0)` 且守卫成立的转移；未转移且该状态 `timeout > 0` 到期（只触发一次）则走 `event == TIMEOUT(-1)` 的转移；进入新状态时间清零。
+- **守卫**：`op` 对变量与阈值做比较（`EQ` 为 `|a−b| < 1e-9`）；`var` 不存在的守卫视为不成立。
+
 ## 5. 双桥对照
 
 | 通道 | Web（wasm） | Android（JNI） | 说明 |
@@ -191,20 +250,25 @@ LVEngine.nav.pathStats()            // { paths, lastLen, lastSteps, lastExpanded
 | anim（v1.5.0） | `lv_anim_ease / start / tick / value / progress / done / cancel / cancel_group / cancel_all / active / dump(OUT) / stats(OUT or op 21)` | `nativeAnimEase / AnimStart / AnimTick / AnimValue / AnimProgress / AnimDone / AnimCancel / AnimCancelGroup / AnimCancelAll / AnimActive / AnimDump / AnimStats` | `start(from,to,dur,ease,delay,yoyo:i32,loops,group)→id`；`dump/stats` 返回 JSON 字符串 |
 | physics（v1.5.0） | `lv_phys_move(x,y,r,dx,dy,maxStep,w,h,margin)→i32` + OUT JSON；`lv_phys_overlap(x,y,r)→i32` + OUT JSON；`lv_phys_stats`/op 22 | `nativePhysMove(9 d)→String / nativePhysOverlap(3 d)→String / nativePhysStats→String` | `move` 返回 1=有效（OUT 里 `ok:1`）/ 0=无效 |
 | path（v1.5.0） | `lv_nav_find_path(x0,y0,x1,y1,max_expand)→i32` + OUT JSON；`lv_nav_path_stats`/op 23 | `nativeNavFindPath(4 d + jint)→String / nativeNavPathStats→String` | 返回 1=找到路径 / 0=失败（OUT JSON 带 `reason`） |
+| noise（v1.6.0） | `lv_noise_value / perlin / fbm / ridged / billow / worley`（3 参，fbm 类带 `(x,y,seed,octaves,lac,gain)`）+ `lv_noise_stats(OUT)` | `nativeNoiseValue / Perlin / Fbm / Ridged / Billow / Worley / NoiseStats→String` | 返回噪声值（f64）或 JSON |
+| steer（v1.6.0） | `lv_steer_add / remove / clear / count / set_target / set_flags / set_params / seed / step / x / y / vx / vy / agent(OUT) / dump(OUT) / stats(OUT)` | `nativeSteerAdd … nativeSteerStats`（16 个） | `step` 返回推进数，非法 dt 返回 -1 |
+| fsm（v1.6.0） | `lv_fsm_create / destroy / clear / add_state / add_transition / add_var / set_var / get_var / set_state / fire / tick / current / state_time / state_count / machine(OUT) / dump(OUT) / stats(OUT)` | `nativeFsmCreate … nativeFsmStats`（17 个） | 字符串参数经 `INBUF` 传入 |
 
 ## 6. 构建与测试（完整链路）
 
 ```bash
 export PATH="$HOME/.cargo/bin:$PATH"
-cd rust/lvengine && cargo test --release            # Rust 单测 102 项
-cd ../.. && bash rust/build_wasm.sh                  # → rust/lvengine.wasm (170738 B)
+cd rust/lvengine && cargo test --release            # Rust 单测 126 项
+cd ../.. && bash rust/build_wasm.sh                  # → rust/lvengine.wasm (197589 B)
 ANDROID_HOME=/path/to/android-sdk bash rust/build_android.sh   # → jniLibs/<abi>/liblvengine.so
-python3 build.py                                     # → index.html（内嵌 wasm b64 227652 字符）
-ANDROID_HOME=... VERSION_NAME=1.5.0 VERSION_CODE=16 bash android/tools/build_apk.sh
+python3 build.py                                     # → index.html（内嵌 wasm b64 263452 字符）
+ANDROID_HOME=... VERSION_NAME=1.6.0 VERSION_CODE=17 bash android/tools/build_apk.sh
 ```
 
 测试资产（Playwright 真实页面）：
-- `tests_v150/test_engine150.py` —— 专项 33 项：启动 / 版本 1.5.0 / 15 模块 / 自检 33 项；anim（14 种缓动 × 13 采样点 = 182 点对拍最大误差 2.2e-16、生命周期 / delay / yoyo+loop / 取消与分组 / 池 512 / overshoot / dump+stats / 非法参数）；physics（合成世界 12 点 overlap + 70 例 move 与 JS 同式参照对拍 0 差异、薄墙不隧穿、边界钳制、w=h=0 不钳、非法 null、stats）；nav.findPath（合成世界主例 + 20 随机 + 阻挡目标 + 同格 + bad_args / max_expand / unreachable + 禁切角 + 第一幕 10 对 + 基地 8 对随机寻路 A* 代价与 JS Dijkstra 最优代价 0 差异、路点 DDA LOS 全合法）；闪避接入（空地 150.3px / calls+11 / 贴墙停 33=48−15 / hitMoves+10 / 贴边钳 17=r+2）；第一幕与基地 60fps、自检 33 项全过、浮层含 `补间 0 · 物理 N`、snapshot 含 anim/physics。
+- `tests_v160/test_engine160.py` —— 专项 36 项：启动 / 版本 1.6.0 / 18 模块 / 自检 39 项；noise（240 随机点 × 6 函数与 JS 位运算镜像逐点对拍 ≤1e-9、值域/格点/默认/统计）；steer（参数校验/512 容量/六种行为/力与速度限幅/游走同种子确定性/合成墙 AVOID 射线/非法 dt 返回 -1 且不计步/JSON 形状/stats 同步）；fsm（命名外观/事件与守卫优先级/每帧守卫/超时只触发一次/通配 from/非法项/容量 16/销毁与统计）；基地 14080×10240 与第一幕 60fps 回归、三池无残留。
+- `tests_v160/test_engine160_regress_engine.py` / `test_engine160_regress_subsystems.py` —— 引擎回归与子系统回归（含 noise/steer/fsm）。
+- （历史）`tests_v150/test_engine150.py` —— 专项 33 项：启动 / 版本 1.5.0 / 15 模块 / 自检 33 项；anim（14 种缓动 × 13 采样点 = 182 点对拍最大误差 2.2e-16、生命周期 / delay / yoyo+loop / 取消与分组 / 池 512 / overshoot / dump+stats / 非法参数）；physics（合成世界 12 点 overlap + 70 例 move 与 JS 同式参照对拍 0 差异、薄墙不隧穿、边界钳制、w=h=0 不钳、非法 null、stats）；nav.findPath（合成世界主例 + 20 随机 + 阻挡目标 + 同格 + bad_args / max_expand / unreachable + 禁切角 + 第一幕 10 对 + 基地 8 对随机寻路 A* 代价与 JS Dijkstra 最优代价 0 差异、路点 DDA LOS 全合法）；闪避接入（空地 150.3px / calls+11 / 贴墙停 33=48−15 / hitMoves+10 / 贴边钳 17=r+2）；第一幕与基地 60fps、自检 33 项全过、浮层含 `补间 0 · 物理 N`、snapshot 含 anim/physics。
 - `tests_v150/test_engine150_regress_engine.py` —— 内核只由 Rust 执行、无 JS 引擎实现、帧率上限、DRS、浮层（含 `补间 / 物理`）、无内核环境门禁。
 - `tests_v150/test_engine150_regress_subsystems.py` —— cull / spatial / assets / rng / storage 回归 + info().anim / physics 字段。
 
@@ -229,12 +293,13 @@ ANDROID_HOME=... VERSION_NAME=1.5.0 VERSION_CODE=16 bash android/tools/build_apk
 | 1.3.7 | 存档服务：Rust CRC32 + 信封 + 备份槽自愈 |
 | 1.3.8 | 碰撞查询：Rust 均匀网格宽相位 + 精确线段通道/射线；自检 21 项；单测 53 |
 | 1.4.0 | 导航流场 / 2D 摄像机 / 输入映射三子系统；JNI 62 导出；wasm 35 新导出；自检 27 项；单测 78 |
-| **1.5.0** | **补间动画 / 运动学碰撞求解 / A* 网格寻路三子系统；JNI 79 导出（+17）；wasm +17 导出（op 21/22/23）；自检 33 项；单测 102；闪避位移改由引擎物理求解** |
+| 1.5.0 | 补间动画 / 运动学碰撞求解 / A* 网格寻路三子系统；JNI 79 导出（+17）；wasm +17 导出（op 21/22/23）；自检 33 项；单测 102；闪避位移改由引擎物理求解 |
+| **1.6.0** | **程序化噪声 / 转向群集 / 有限状态机三子系统；JNI 119 导出（+40）；wasm +40 导出；自检 39 项；单测 126；wasm 197589 B；`steer.step` 非法 dt 返回 -1** |
 
 ## 9. 商用与兼容说明
 
 - **许可**：LVEngine 为《血羔晚祷 · LAMB VESPERS》项目自研引擎，源码随本仓库分发；Rust 内核仅依赖 `std`（Android 侧额外依赖 `jni` crate，Apache-2.0/MIT）。
-- **确定性**：Rust 端全部计算不使用浮点平台差异敏感路径以外的外部状态；`rng` 固定种子序列可复现；`camera` 的随机偏移由引擎 `rng` 驱动。
-- **内存上限**：`query` 4096 碰撞体 / 262144 格；`nav` 524288 格（单格 32px 对应世界 ≤ 约 23000×23000）、A* 展开 ≤ 200000 格；`input` 24 动作 × 32 键；`anim` Tween 池 512；`physics` 单次最多 4096 子步。
+- **确定性**：Rust 端全部计算不使用浮点平台差异敏感路径以外的外部状态；`rng` 固定种子序列可复现；`camera` 的随机偏移由引擎 `rng` 驱动；`noise` 为纯函数、`steer.seed` 固定种子下整段轨迹逐位可复现。
+- **内存上限**：`query` 4096 碰撞体 / 262144 格；`nav` 524288 格（单格 32px 对应世界 ≤ 约 23000×23000）、A* 展开 ≤ 200000 格；`input` 24 动作 × 32 键；`anim` Tween 池 512；`physics` 单次最多 4096 子步；`noise` 最高 8 倍频；`steer` 512 智能体；`fsm` 16 台 × 32 状态 / 128 转移 / 16 变量。
 - **安全**：JS 侧无 `eval`；wasm/JNI 入力字符串走长度前缀的 UTF-8 缓冲；所有外部 JSON 输出由内核序列化（字符串做转义）。
 - **平台**：Android 7.0+（arm64-v8a / armeabi-v7a）；Web 端需支持 WebAssembly 的现代浏览器或 Android WebView（Chrome 57+）。

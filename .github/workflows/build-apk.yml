@@ -30,7 +30,7 @@ jobs:
         run: cp -f index.html android/app/src/main/assets/index.html
 
       - name: Build release APK (aapt2 + javac + d8 + apksigner)
-        run: VERSION_NAME=1.5.0 VERSION_CODE=16 bash android/tools/build_apk.sh
+        run: VERSION_NAME=1.6.0 VERSION_CODE=17 bash android/tools/build_apk.sh
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

@@ -13,6 +13,9 @@
 //!   · input     输入动作映射（键位绑定 / 按键边沿 / 摇杆死区曲线）
 //!   · anim      补间动画与缓动（14 种缓动 / 延迟 / 往返 / 循环 / 分组取消）
 //!   · physics   运动学圆体碰撞求解（分步推进 + 两遍顺序推出 + 边界钳制 / 最深穿透查询）
+//!   · noise     程序化噪声（值 / Perlin / fBm / 脊状 / 絮状 / Worley，确定性整数哈希）
+//!   · steer     转向与群集（seek / flee / arrive / wander / 分离 / 对齐 / 聚拢 / 射线规避，512 智能体池）
+//!   · fsm       有限状态机（转移表 / 守卫表达式 / 超时事件 / 黑板变量，数字内核）
 //!   · scenes    场景表（gameplay 生效条件）
 //!   · engine    组装 + 每帧 tick 状态机 + JSON 诊断输出
 //!
@@ -24,15 +27,18 @@ pub mod anim;
 pub mod camera;
 pub mod drs;
 pub mod engine;
+pub mod fsm;
 pub mod hash;
 pub mod input;
 pub mod nav;
+pub mod noise;
 pub mod pacing;
 pub mod physics;
 pub mod profiler;
 pub mod query;
 pub mod rng;
 pub mod scenes;
+pub mod steer;
 pub mod time;
 
 #[cfg(target_os = "android")]
@@ -41,12 +47,12 @@ mod jni_api;
 #[cfg(target_arch = "wasm32")]
 mod wasm_api;
 
-pub const VERSION: &str = "1.5.0";
+pub const VERSION: &str = "1.6.0";
 pub const NAME: &str = "LVEngine";
 
 /// 版本号编码（major*10000 + minor*100 + patch），供宿主 / 联调查询。
 pub fn version_code() -> i32 {
-    1 * 10000 + 5 * 100 + 0
+    1 * 10000 + 6 * 100 + 0
 }
 
 #[cfg(test)]
@@ -55,7 +61,7 @@ mod tests {
 
     #[test]
     fn version_constants() {
-        assert_eq!(VERSION, "1.5.0");
-        assert_eq!(version_code(), 10500);
+        assert_eq!(VERSION, "1.6.0");
+        assert_eq!(version_code(), 10600);
     }
 }
