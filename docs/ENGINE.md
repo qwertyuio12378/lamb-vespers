@@ -1,4 +1,4 @@
-# LVEngine v1.8.0 —— 商用引擎技术文档
+# LVEngine v1.8.1 —— 商用引擎技术文档
 
 > LVEngine 是《血羔晚祷 · LAMB VESPERS》背后的**自研 2D 游戏引擎**。内核用 Rust 编写（零 unsafe 依赖、std only，Android 侧仅加 `jni` crate），经两条桥同时服务两种运行载体：
 > - **Web / WebView**：`wasm32-unknown-unknown` → `lvengine.wasm`（内嵌进 `index.html`，base64 单文件零外部请求）
@@ -66,7 +66,7 @@
 
 | 文件 | 职责 | 关键常量 |
 | --- | --- | --- |
-| `lib.rs` | 版本（`VERSION = "1.8.0"`、`version_code() = 10800`）、模块导出 | — |
+| `lib.rs` | 版本（`VERSION = "1.8.1"`、`version_code() = 10801`）、模块导出 | — |
 | `engine.rs` | 每帧状态机 + 子系统聚合 + 全部 JSON 协议（`overlay_json / info_json / selftest_json` 等）；v1.6.3 `tick_pack`（12 字段，跳过帧 `steps=-1` 且不清输入边沿）/ `cam_step_pack`（8 字段）；**v1.6.4** `set_scene` 不再 `drs.reset()`（保留已学降档系数） | — |
 | `time.rs` | 固定步时钟 + 帧率上限截止时刻累加器 | `STEP = 1/60`、`MAX_STEPS 4` |
 | `drs.rs` | 动态分辨率状态机；**v1.6.4** `hold_after_drop` 降档后单向锁定（仅 `reset()` 解锁） | `MIN 0.55 / MAX 1.0`、窗口 30 帧 |
@@ -371,6 +371,7 @@ ANDROID_HOME=... VERSION_NAME=1.7.0 VERSION_CODE=23 bash android/tools/build_apk
 | 1.6.2 | 性能优化第二轮：layer 增量平移（自拷贝平移 + 条带重烘，基地奔跑 11.7ms→0.3ms）；小地图节流前置 + 尺寸缓存/ResizeObserver + 合图总览 1024×757 烘焙（`drawMiniMapHub` -83%）；drawEnemy 去分配；内核版本 1.6.2/10602，导出不变；`tests_v162` 全套通过 |
 | **1.6.3** | **性能优化第三轮（APK 跨桥）：`tick_pack` / `cam_step_pack` / `input_stick_pack` + 32 位输入位掩码快照（基地每帧内核调用 20→2.0、第一幕 21.6→3.0~4.1）；JNI +3 → 129 导出（Java 桥 133 方法）；wasm 205162 B；默认帧率 60 + 旧档迁移；流畅画质跳过整屏后期层；单测 130；`tests_v163` 全套通过** |
 | **1.7.0** | **性能优化第六轮（渲染/合成）：火舌/微粒/NPC 名牌/吊挂物/室内门/改装台箭头精灵化；小地图静态地名烘焙 + 扫描线贴图 + 多类标记合批 + 0.24s 节流；触屏全组件禁用 backdrop-filter + `.fx` 隐藏；opfn base_move 448→290、ch1_idle 355→217 ops/帧；wasm 205173 B；单测 131；JNI 129；`tests_v166` 冒烟/perf/打包/引擎回归全过** |
+| **1.8.1** | **修复门口卡顿（原生 GL 路径帧内大纹理上传）**：`LVEngine.layer` 多 family 只读分块（static/bg）640px 分块 + 空闲片预烘/预热 + 画布池上限淘汰；`drawWorldBgDirect` 原生路径底图分块化、基地静态层包围盒跳过、船只/玩家/室内空闲预热；外环 rim 空闲预取；横幅改 WAAPI 去强制重排。四门/7 室内/章节专项：行走 p99 16.8ms、慢帧 0、`tileInRaf=0`、`bigInRaf=0`；`tests_v181` 全套回归通过；wasm 205173 B / 单测 134；APK v1.8.1 versionCode 26 |
 | **1.8.0** | **APK 新增 C++17 多线程 GLES2 渲染后端（`liblvglcpp.so`，保留 Rust GLES 后端）**：Worker 池并行解析/几何准备 + 独立 EGL/GL 渲染线程 + 纹理上传队列 + 帧邮箱丢旧帧；JNI +10（`nativeCppGl*`），`LVNativeBridge` 双后端路由，`native_render.js` 候选回退链（auto：C++→Rust→2D；cpp/rust 手动切换），设置面板新增「APK 原生渲染」三档；宿主机 EGL 离屏对拍 C++ 与 Rust **逐像素 100% 一致**；wasm 205173 B / 单测 134，JNI Rust 139 + C++ 10；APK v1.8.0 versionCode 25（5.81 MB，含双 ABI × 双 .so）；`tests_v180` 全过 |
 
 ## 9. 商用与兼容说明
@@ -509,3 +510,31 @@ C++ 后端线程模型（lvgl_cpp.cpp，约 1650 行 C++17）：
 - **回归套件 `tests_v180`**（由 v1.7 适配）：冒烟 40/40 自检 + 基地/第一幕 ~60fps；`test_engine163` ALL PASS；`test_engine163_layer` 重跑 ALL PASS（首轮 shiftMs 9.1ms 属 headless 计时抖动）；`test_engine163_regress_engine` ALL OK；`test_engine163_regress_subsystems` ALL PASS；`test_perf164` 19/19；`test_pack163`（采用 v1.8 wasm 计数页 `/tmp/index_v180_api.html`）20/20；`visual_diff_v163` 8/8（偶发冻结帧调度抖动项重跑通过）。
 - **APK 静态校验**：`aapt2 dump badging` → `versionCode='25' versionName='1.8.0' minSdk=24 targetSdk=34`；`unzip -l` 含 `lib/{arm64-v8a,armeabi-v7a}/{liblvengine.so,liblvglcpp.so}` 与 `assets/index.html`（md5 与仓库 `index.html` 一致 `63d01cff...`）；`zipalign -c -P 16 -v 4` 通过；`apksigner verify` v2/v3 通过（证书 `CN=LAMB VESPERS`）；`classes.dex` 含 `nativeCppGlFrame/nativeCppGlSurfaceCreated/glSetBackend`；`llvm-nm`：C++ `.so` 导出 10 个 `nativeCppGl*`，Rust `.so` 导出 139 个 `native*`。未启动 Android 模拟器（遵循约束，真机交付）。
 - **使用方式**：APK 设置 → 引擎 → 「APK 原生渲染」选择 `自动`（默认优先 C++ 多线程）/ `C++ 多线程` / `Rust GLES`；选择持久化到存档，切换即时生效无需重启。
+
+
+---
+
+## 12. v1.8.1：门口卡顿专项修复（原生 GL 路径纹理上传解耦）
+
+### 12.1 根因链
+
+1. APK 原生 GL 路径中主画布 `#game` 是 JS 记录代理 `NativeCtx`，离屏 canvas 是真实 Canvas2D；`native_render.js` 的 `_ensureTexture(src)` 在 `src.__lvVer` 变化时执行 `src.toDataURL('image/png')` → `LVNative.glUploadTex`（JNI 内 `BitmapFactory.decodeByteArray` → RGBA 拷贝 → `glTexImage2D`）。
+2. v1.8.0 之前，`drawWorldBgDirect` 在原生路径直接绘制 7 张 3~7MP 合图底图（north 2880×1760、west、east 3120×1332、base 2880×1526、harbor 2880×994、road 6000×1200、southSea）以及章节背景。走到东/南/北/西各城门或切换章节首次看见对应大底图的那一帧，整张 PNG 编码 + JNI + 解码上传全部落在帧内，单张几十至上百 ms，直接造成明显卡顿。
+3. 同一帧内的次级尖峰：外环 `rimGetTile` 256×256 地块、`drawTrawler` 630×260 渔船、玩家 192×176 步态帧首次渲染时上传；门楼塔身精灵首次现场烘焙；`showBanner` 改文本后同步读取 `offsetWidth` 强制重排。
+
+### 12.2 修复设计
+
+- **多 family 分块缓存（`engine.js`）**：`LVEngine.layer` 由单一图层改为 `family:'static'` 与 `family:'bg'` 两组只读分块并存；`drawTiles(g, opts, bake)` 支持 `opts.family / maxTiles / warm`，内部 `_tileSets` 按 family 保存 `{key, sc, tiles, view, visible, warmPending, warmSig, warmBake, ...}`；`_bakeTile` 统一烘焙 640px 分块（bleed 4，`__lvVer=1` 只读）；`_queueTileWarm` 在 `requestIdleCallback` 空闲片按 ring=1 预烘视野外一圈并调用 `LVNativeRender.warmCanvas` 预上传纹理；上限 static 26 / bg 36 块，超出时 `_evictOne` 把最旧分块画布回收到最多 10 张的 `_tilePool` 复用，重设尺寸并递增 `__lvVer`，C++/Rust `uploadTexture` 用同纹理 id 替换旧纹理，避免显存增长。`stats()` 新增 `tileWarms / tileEvicts / tileSets / tilePool`。
+- **原生背景分块化（`render.js`）**：`drawWorldBgDirect` 在 `_lvNativePath()` 下不再直画大合图：hub 以 `family:'bg'` 烘焙，烘焙闭包在裁剪区域内调用 `drawHubBackground(c, x0, y0, x1, y1)`（底图 + 外环 rim + 接缝渐变一起合成到 444² 块）；章节用 `activeBgCanvas` 裁剪块。分块不可用时回退旧直画。`drawHubStaticLayer` 以基地静态包围盒跳过与视野无交集的静态块烘焙。
+- **空闲预热（`render.js`）**：`_idleSprWarm / _idleWarmNext` 在 hub 游戏态逐帧串行执行：停泊船只精灵（`_trawlerSpr / _skiffSpr`）→ 当前武器/血量玩家 4 待机 + 6 步态精灵（`_playerSpr`）→ 1100 世界单位内室内 `INTERIOR.prewarmRoom`（`roomCanvas` + `warmCanvas`）。`native_render.js` 新增 `NR.warmCanvas(cv)`。
+- **外环与切图**：`world.js` `paintRimTiles` 同步预取改 `requestIdleCallback` 空闲执行（`rimPrefetchPending / rimTileCovered`），外环 rim 只作为 bg 分块烘焙输入、不再单独上传纹理；`interior.js` 新增导出 `nearRoomIds(x, y, r)` 与 `prewarmRoom(id)`；`core.js` `applyMap` 调 `LVEngine.layer.invalidate()` 清空并回收跨图分块。
+- **横幅动画**：`ui.js` `hideBanner()` 取消动画；`showBanner` 改用 Web Animations API（不支持时回退 class），移除 `void b.offsetWidth` 强制 layout。
+
+### 12.3 验证结果（`tests_v181` + 原生路径专项）
+
+- `tests_v181`：冒烟（selftest 40/40、基地 60.7fps、第一幕 60.0fps、无报错）、图层 ALL PASS、引擎 ALL PASS、子系统 ALL PASS、内核回归 ALL OK、打包 20/20、perf 19/19、视觉等价全过。
+- 四门专项（mock `LVNative`，主画布走代理上传路径）：基地 settle 后 `bigUploads>1000=0`、tiles=40、tileMb≈30.1；东门→公路 / 南门→港区 / 北门→北岭 / 西门→锈河废场 行走期间 `avg 16.7ms / p99 16.8ms / max 16.8ms / slow 0`，`big=0 / bigInRaf=0 / tileInRaf=0`（444² 分块上传每次 11–15 块，全部在 rAF 外），`other` 仅剩 NPC 名牌/小 glow 等一次性小精灵；tiles 封顶 55–62、tileMb≈41–46.6、画布池复用 `pool=0`、`evicts` 7→81。
+- 室内专项：7 间（command/armory/medbay/messhall/bunks/power/garage）进入阶段 20～21 帧 `max≤16.8ms / slow 0`，740×440 房间画布无帧内上传；退出正常。
+- 章节专项：`startChapter(2/3/4/1)` 后 `tileSets=1`、bgkey 为 `bg|1|4080x1960` / `bg|4|2560x1760`，切图无旧图残留、无报错。
+- 视觉对拍：原生分支 vs 常规分支在 center/east/south/north/west/ch1 固定坐标比较，`mean_abs 0.98–3.98 / 255`，无分块接缝/缺块；差异来自水波/人物/火焰动画相位及横幅动画时机。
+- 内核与 APK：Rust `cargo test --release` 134 passed；wasm 205,173 B（sha256 `b81ff6986f50893eb5be792cf2cc18521a7324d1f9952c6932ff562253bfcdad`）；APK `versionName 1.8.1 / versionCode 26`。
