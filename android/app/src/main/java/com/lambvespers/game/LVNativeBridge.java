@@ -3,6 +3,7 @@ package com.lambvespers.game;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.util.Base64;
+import android.view.Surface;
 import android.webkit.JavascriptInterface;
 
 import java.nio.ByteBuffer;
@@ -43,9 +44,17 @@ import java.nio.ByteOrder;
 public final class LVNativeBridge {
 
     private static final boolean LOADED;
+    /** v1.8.0：C++17 多线程 GLES2 渲染库单独加载（与 Rust liblvengine.so 并存） */
+    private static final boolean CPP_LOADED;
 
     /** v1.7.0：底层原生 GL SurfaceView（由 MainActivity 注入；glSetVisible 在 UI 线程切换其可见性） */
     public static volatile NativeGLView glView;
+
+    // v1.8.0 原生渲染后端路由（默认 auto 优先 C++ 多线程；可在设置里切换 rust）
+    private static Surface glSurface;
+    private static int glW = 1, glH = 1;
+    private static String glPreferred = "auto";
+    private static String glActive = "";
 
     static {
         boolean ok = false;
@@ -56,6 +65,14 @@ public final class LVNativeBridge {
             ok = false;
         }
         LOADED = ok;
+        boolean cpp = false;
+        try {
+            System.loadLibrary("lvglcpp");
+            cpp = true;
+        } catch (Throwable t) {
+            cpp = false;
+        }
+        CPP_LOADED = cpp;
     }
 
     /** 原生库是否可用（供原生代码/日志查询） */
@@ -780,43 +797,158 @@ public final class LVNativeBridge {
     }
 
 
-    // ---------------------------------------------------------------- v1.7.0 原生 GLES2 渲染器桥（Rust glrender.rs）
+    // ---------------------------------------------------------------- 原生 GLES2 渲染器桥（v1.7 Rust glrender.rs + v1.8 C++ 多线程 liblvglcpp.so）
+    // 统一路由：surfaceCreated / resize / destroyed 由 NativeGLView 调用；glSetBackend 在 C++/Rust 间切换并重启 EGL 线程；
+    // glFrame / glUploadTex / glReady / glStats 等按当前 active 后端转发；两者都坏时由 JS 回退真实 Canvas2D。
 
-    /** 原生 GL 渲染器能力探测（旧版 .so 缺符号时返回 0，页面优雅退回 Canvas2D） */
+    private static synchronized String resolveGlTargetLocked(String mode) {
+        boolean cppOk = CPP_LOADED;
+        if (cppOk) {
+            try { cppOk = nativeCppGlCapable() != 0; } catch (Throwable t) { cppOk = false; }
+        }
+        boolean rustOk = LOADED;
+        if (rustOk) {
+            try { rustOk = nativeGlCapable() != 0; } catch (Throwable t) { rustOk = false; }
+        }
+        if ("cpp".equals(mode)) return cppOk ? "cpp" : (rustOk ? "rust" : "");
+        if ("rust".equals(mode)) return rustOk ? "rust" : (cppOk ? "cpp" : "");
+        return cppOk ? "cpp" : (rustOk ? "rust" : "");
+    }
+
+    private static synchronized void stopGlTargetLocked() {
+        if ("cpp".equals(glActive)) {
+            try { nativeCppGlSurfaceDestroyed(); } catch (Throwable ignored) { }
+        } else if ("rust".equals(glActive)) {
+            try { nativeGlSurfaceDestroyed(); } catch (Throwable ignored) { }
+        }
+        glActive = "";
+    }
+
+    private static synchronized boolean startGlTargetLocked(String target) {
+        stopGlTargetLocked();
+        if (target == null || target.isEmpty() || glSurface == null || !glSurface.isValid()) {
+            return false;
+        }
+        boolean ok = false;
+        if ("cpp".equals(target)) {
+            try { ok = nativeCppGlSurfaceCreated(glSurface, glW, glH); } catch (Throwable t) { ok = false; }
+        } else if ("rust".equals(target)) {
+            try { ok = nativeGlSurfaceCreated(glSurface, glW, glH); } catch (Throwable t) { ok = false; }
+        }
+        if (ok) glActive = target; else glActive = "";
+        return ok;
+    }
+
+    /** NativeGLView.surfaceCreated → 启动当前选择的后端（默认 auto → C++） */
+    public static synchronized boolean onGlSurfaceCreated(Surface surface, int w, int h) {
+        glSurface = surface;
+        glW = Math.max(1, w);
+        glH = Math.max(1, h);
+        String target = resolveGlTargetLocked(glPreferred);
+        return startGlTargetLocked(target);
+    }
+
+    public static synchronized void onGlSurfaceResize(int w, int h) {
+        glW = Math.max(1, w);
+        glH = Math.max(1, h);
+        if ("cpp".equals(glActive)) {
+            try { nativeCppGlSurfaceResize(glW, glH); } catch (Throwable ignored) { }
+        } else if ("rust".equals(glActive)) {
+            try { nativeGlSurfaceResize(glW, glH); } catch (Throwable ignored) { }
+        }
+    }
+
+    public static synchronized void onGlSurfaceDestroyed() {
+        stopGlTargetLocked();
+        glSurface = null;
+    }
+
+    /** 原生 GL 渲染器能力探测（任一后端可用即为 1） */
     @JavascriptInterface
-    public int glCapable() {
+    public synchronized int glCapable() {
+        return resolveGlTargetLocked("auto").isEmpty() ? 0 : 1;
+    }
+
+    /** v1.8.0：C++ 多线程渲染后端能力 */
+    @JavascriptInterface
+    public synchronized int glCppCapable() {
+        if (!CPP_LOADED) return 0;
+        try { return nativeCppGlCapable() != 0 ? 1 : 0; } catch (Throwable t) { return 0; }
+    }
+
+    /** v1.8.0：Rust GLES 渲染后端能力 */
+    @JavascriptInterface
+    public synchronized int glRustCapable() {
         if (!LOADED) return 0;
-        try { return nativeGlCapable(); } catch (Throwable t) { return 0; }
+        try { return nativeGlCapable() != 0 ? 1 : 0; } catch (Throwable t) { return 0; }
+    }
+
+    /** v1.8.0：切换原生渲染后端（auto / cpp / rust），销毁旧 EGL 线程并在同一 Surface 上启动新后端；返回实际 active 后端 */
+    @JavascriptInterface
+    public synchronized String glSetBackend(String mode) {
+        if (!"cpp".equals(mode) && !"rust".equals(mode)) mode = "auto";
+        glPreferred = mode;
+        if (glSurface == null || !glSurface.isValid()) return "";
+        String target = resolveGlTargetLocked(mode);
+        startGlTargetLocked(target);
+        return glActive;
     }
 
     @JavascriptInterface
-    public int glReady() {
-        if (!LOADED) return 0;
-        try { return nativeGlReady(); } catch (Throwable t) { return 0; }
+    public synchronized String glActiveBackend() {
+        return glActive;
     }
 
     @JavascriptInterface
-    public int glAvailable() {
-        if (!LOADED) return 1;
-        try { return nativeGlAvailable(); } catch (Throwable t) { return 1; }
+    public synchronized int glReady() {
+        if ("cpp".equals(glActive)) {
+            try { return nativeCppGlReady(); } catch (Throwable t) { return 0; }
+        }
+        if ("rust".equals(glActive)) {
+            try { return nativeGlReady(); } catch (Throwable t) { return 0; }
+        }
+        return 0;
     }
 
     @JavascriptInterface
-    public int glGeneration() {
-        if (!LOADED) return 0;
-        try { return nativeGlGeneration(); } catch (Throwable t) { return 0; }
+    public synchronized int glAvailable() {
+        if ("cpp".equals(glActive)) {
+            try { return nativeCppGlAvailable(); } catch (Throwable t) { return 1; }
+        }
+        if ("rust".equals(glActive)) {
+            try { return nativeGlAvailable(); } catch (Throwable t) { return 1; }
+        }
+        // 尚无 active 后端（Surface 正在创建/切换中）：不要立刻判死，由 JS 45 帧看门狗兜底
+        return 1;
     }
 
     @JavascriptInterface
-    public String glStats() {
-        if (!LOADED) return "{}";
-        try { return nativeGlStats(); } catch (Throwable t) { return "{}"; }
+    public synchronized int glGeneration() {
+        if ("cpp".equals(glActive)) {
+            try { return nativeCppGlGeneration(); } catch (Throwable t) { return 0; }
+        }
+        if ("rust".equals(glActive)) {
+            try { return nativeGlGeneration(); } catch (Throwable t) { return 0; }
+        }
+        return 0;
     }
 
-    /** 上传一张纹理：PNG base64 → Bitmap(ARGB_8888, premultiplied) → RGBA 字节 → Rust 纹理队列 */
     @JavascriptInterface
-    public int glUploadTex(int id, int w, int h, String b64png) {
-        if (!LOADED || b64png == null || w <= 0 || h <= 0) return 0;
+    public synchronized String glStats() {
+        if ("cpp".equals(glActive)) {
+            try { return nativeCppGlStats(); } catch (Throwable t) { return "{}"; }
+        }
+        if ("rust".equals(glActive)) {
+            try { return nativeGlStats(); } catch (Throwable t) { return "{}"; }
+        }
+        return "{\"ready\":false,\"backend\":\"none\",\"error\":\"no active gl backend\"}";
+    }
+
+    /** 上传一张纹理：PNG base64 → Bitmap(ARGB_8888, premultiplied) → RGBA 字节 → active 后端纹理队列 */
+    @JavascriptInterface
+    public synchronized int glUploadTex(int id, int w, int h, String b64png) {
+        if (b64png == null || w <= 0 || h <= 0) return 0;
+        if (!"cpp".equals(glActive) && !"rust".equals(glActive)) return 0;
         Bitmap bmp = null;
         try {
             byte[] png = Base64.decode(b64png, Base64.DEFAULT);
@@ -837,6 +969,7 @@ public final class LVNativeBridge {
             bmp.copyPixelsToBuffer(buf);
             byte[] px = new byte[bw * bh * 4];
             buf.rewind(); buf.get(px);
+            if ("cpp".equals(glActive)) return nativeCppGlUploadTex(id, bw, bh, px) ? 1 : 0;
             return nativeGlUploadTex(id, bw, bh, px) ? 1 : 0;
         } catch (Throwable t) {
             return 0;
@@ -847,12 +980,16 @@ public final class LVNativeBridge {
 
     /** 提交一帧记录指令流（纯文本协议，见 src/native_render.js） */
     @JavascriptInterface
-    public int glFrame(String frame) {
-        if (!LOADED || frame == null) return 0;
-        try { return nativeGlFrame(frame) ? 1 : 0; } catch (Throwable t) { return 0; }
+    public synchronized int glFrame(String frame) {
+        if (frame == null) return 0;
+        try {
+            if ("cpp".equals(glActive)) return nativeCppGlFrame(frame) ? 1 : 0;
+            if ("rust".equals(glActive)) return nativeGlFrame(frame) ? 1 : 0;
+            return 0;
+        } catch (Throwable t) { return 0; }
     }
 
-    /** 底层原生 SurfaceView 显隐（2D 回退时隐藏，原生渲染时显示） */
+    /** 底层原生 SurfaceView 显隐（2D 回退时隐藏，原生渲染时显示；显隐会触发 Surface 生命周期从而停/启 GL 线程） */
     @JavascriptInterface
     public void glSetVisible(final boolean visible) {
         final NativeGLView v = glView;
@@ -1143,4 +1280,25 @@ public final class LVNativeBridge {
     private static native int nativeGlGeneration();
 
     private static native String nativeGlStats();
+
+    // —— v1.8.0 C++17 多线程 GLES2 渲染器（android/app/src/main/cpp/lvgl_cpp.cpp，liblvglcpp.so）——
+    private static native int nativeCppGlCapable();
+
+    static native boolean nativeCppGlSurfaceCreated(android.view.Surface surface, int w, int h);
+
+    static native void nativeCppGlSurfaceResize(int w, int h);
+
+    static native void nativeCppGlSurfaceDestroyed();
+
+    private static native boolean nativeCppGlUploadTex(int id, int w, int h, byte[] pixels);
+
+    private static native boolean nativeCppGlFrame(String frame);
+
+    private static native int nativeCppGlReady();
+
+    private static native int nativeCppGlAvailable();
+
+    private static native int nativeCppGlGeneration();
+
+    private static native String nativeCppGlStats();
 }

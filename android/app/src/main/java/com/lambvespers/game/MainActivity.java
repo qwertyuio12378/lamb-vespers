@@ -31,9 +31,10 @@ import java.net.URL;
 import java.security.MessageDigest;
 
 /**
- * 血羔晚祷 · LAMB VESPERS —— 原生 Android 外壳 v1.7.0（离线优先 + 后台静默更新 + Rust 原生引擎内核，单 Activity，零第三方依赖）
+ * 血羔晚祷 · LAMB VESPERS —— 原生 Android 外壳 v1.8.0（离线优先 + 后台静默更新 + Rust 原生引擎内核，单 Activity，零第三方依赖）
  *
- * · Rust 原生渲染（v1.7.0）：底层 NativeGLView（SurfaceView）由 Rust 自研 OpenGL ES 2.0 管线（rust/lvengine/src/glrender.rs）经 EGL 直接光栅化游戏主画布，
+ * · 原生 GLES 渲染（v1.8.0）：底层 NativeGLView（SurfaceView）由 C++17 多线程渲染器（liblvglcpp.so，Worker 池 + GL 线程）
+ *   或 Rust 自研 OpenGL ES 2.0 管线（liblvengine.so，rust/lvengine/src/glrender.rs）经 EGL 直接光栅化游戏主画布，
  *   JS 侧 Canvas2D 记录代理把每帧压成文本指令流经 JNI 提交；WebView 改为透明，仅承载 DOM HUD
  * · Rust 原生引擎：APK 内置 liblvengine.so（arm64-v8a / armeabi-v7a，rust/lvengine 编译），
  *   经 LVNativeBridge（JNI）注入 WebView 的 window.LVNative；LVEngine 的固定时间步时钟、帧率上限节流、
@@ -111,7 +112,7 @@ public class MainActivity extends Activity {
         root.setBackgroundColor(BG_COLOR);
         root.setLayoutParams(new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // v1.7.0 原生 GLES2 渲染：底层 SurfaceView 由 Rust 自研 GLES2 管线绘制，上层 WebView 透明只叠 DOM HUD
+        // v1.8.0 原生 GLES2 渲染：底层 SurfaceView 由 C++ 多线程（默认）/ Rust 自研 GLES2 管线绘制，上层 WebView 透明只叠 DOM HUD
         NativeGLView glView = new NativeGLView(this);
         glView.setLayoutParams(new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         root.addView(glView);

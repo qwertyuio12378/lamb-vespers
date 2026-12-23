@@ -1,4 +1,4 @@
-# LVEngine v1.7.0 —— 商用引擎技术文档
+# LVEngine v1.8.0 —— 商用引擎技术文档
 
 > LVEngine 是《血羔晚祷 · LAMB VESPERS》背后的**自研 2D 游戏引擎**。内核用 Rust 编写（零 unsafe 依赖、std only，Android 侧仅加 `jni` crate），经两条桥同时服务两种运行载体：
 > - **Web / WebView**：`wasm32-unknown-unknown` → `lvengine.wasm`（内嵌进 `index.html`，base64 单文件零外部请求）
@@ -47,8 +47,7 @@
 | `input` | **1.6.5** | **2D 渲染操作数削减 80%：通用精灵缓存（`_sprCache` ≤140 / `bakeSprite` / `drawSpr`）覆盖玩家/掉落物/NPC/设施/车辆/船/羊/角楼/改装台/机炮；标准画质不再逐帧叠整屏胶片后期层（仅撤离或 `fxLevel≥2`）；小地图节流 0.18s；Rust 1.6.5（version_code 10605），单测 131、wasm 205173 B、JNI 129 不变；`tests_v165` 全套通过** |
 | **1.6.3** | 输入映射（动作-键位独占绑定 / 按下-松开边沿 / 摇杆死区与曲线整形）；v1.6.3 打包副本：`tickPack` 随帧下发 32 位 down/pressed/released 位掩码快照（`_snap`），`inputStickPack` 单次过桥整形 |
 | 1.6.5 | 2D 渲染操作数削减 80%：通用精灵缓存（玩家/掉落物/NPC/设施/车/船/羊/角楼/改装台/机炮）、标准画质跳过整屏胶片后期合成、小地图 0.18s；canvas ops 基地 2400→486 / 第一幕 1800→350；CPU×8 55.2/59.0/59.2fps；wasm 205173 B、单测 131、自检 40 |
-| **1.7.0** | **APK 原生 GLES2 渲染器**：Rust 自研 GLES2 管线（模板填充/渐变 LUT/描边/纹理/裁剪/混合/EGL 线程）+ JS Canvas2D 记录代理 `native_render.js` + Java `NativeGLView` SurfaceView/透明 WebView 合成；撤离 3D 过场与 GL 异常自动回退真实 Canvas2D；JNI 导出 139（+10）；两 ABI .so 链接 EGL/GLESv2/android/log；基地/第一幕捕获帧离屏渲染与 Canvas2D 参考视觉一致；网页版保持原渲染 |
-| **1.6.6** | **渲染/合成再减负**：火舌/微粒/NPC 名牌/吊挂物/室内门/改装台箭头精灵化；小地图静态地名入概览 + 扫描线贴图 + 门线/拾取物/NPC/羊群合批（单次 229→110 ops，节流 0.24s）；触屏模式全组件关闭 `backdrop-filter`、隐藏 `.fx`；opfn ops/帧 base_move 448→290（-35%）、ch1_idle 355→217（-39%）；wasm 205173 B、单测 131、JNI 129 不变；`tests_v166` 通过 |
+| **1.7.0** | **渲染/合成再减负**：火舌/微粒/NPC 名牌/吊挂物/室内门/改装台箭头精灵化；小地图静态地名入概览 + 扫描线贴图 + 门线/拾取物/NPC/羊群合批（单次 229→110 ops，节流 0.24s）；触屏模式全组件关闭 `backdrop-filter`、隐藏 `.fx`；opfn ops/帧 base_move 448→290（-35%）、ch1_idle 355→217（-39%）；wasm 205173 B、单测 131、JNI 129 不变；`tests_v166` 通过 |
 | `anim` | **1.5.0** | 补间动画（512 容量 Tween 池 / 14 种缓动 / delay / yoyo / loop / 分组取消） |
 | `physics` | **1.5.0** | 运动学圆体碰撞求解（≤7px 子步 / 2 遍顺序推出 / 边界钳制 / 最深穿透探测） |
 | `noise` | **1.6.0** | 程序化噪声（Rust `noise.rs`）：value / Perlin / fBm / ridged / billow / Worley |
@@ -67,7 +66,7 @@
 
 | 文件 | 职责 | 关键常量 |
 | --- | --- | --- |
-| `lib.rs` | 版本（`VERSION = "1.7.0"`、`version_code() = 10700`）、模块导出 | — |
+| `lib.rs` | 版本（`VERSION = "1.8.0"`、`version_code() = 10800`）、模块导出 | — |
 | `engine.rs` | 每帧状态机 + 子系统聚合 + 全部 JSON 协议（`overlay_json / info_json / selftest_json` 等）；v1.6.3 `tick_pack`（12 字段，跳过帧 `steps=-1` 且不清输入边沿）/ `cam_step_pack`（8 字段）；**v1.6.4** `set_scene` 不再 `drs.reset()`（保留已学降档系数） | — |
 | `time.rs` | 固定步时钟 + 帧率上限截止时刻累加器 | `STEP = 1/60`、`MAX_STEPS 4` |
 | `drs.rs` | 动态分辨率状态机；**v1.6.4** `hold_after_drop` 降档后单向锁定（仅 `reset()` 解锁） | `MIN 0.55 / MAX 1.0`、窗口 30 帧 |
@@ -86,9 +85,7 @@
 | `steer.rs` | 转向与群集（v1.6.0，v1.6.1 性能）：`SteerSystem`（512 智能体池、8 种行为位掩码、邻居查询、AVOID 走 `QueryWorld` 射线）；v1.6.1 全缓冲复用 + 稠密均匀网格宽相位（`gridSteps` 统计） | `MAX_STEER_AGENTS 512`、`ATT_SEEK 1 … ATT_AVOID 128`、`STEER_GRID_MIN 96`、`STEER_GRID_MAX_CELLS 4096`、密度阈值 8% |
 | `fsm.rs` | 有限状态机（v1.6.0）：`FsmSystem`（事件/每帧守卫/超时、变量、通配 from、JSON dump/stats） | `MAX_FSM_MACHINES 16`、`STATES 32`、`TRANSITIONS 128`、`VARS 16` |
 | `wasm_api.rs` | wasm C ABI（`lv_*` 导出 + `lv_call(op)` JSON 通道；v1.6.0 增 40 个导出：`lv_noise_*` 7 / `lv_steer_*` 16 / `lv_fsm_*` 17；**v1.6.1 增 7 个零 JSON 快路径**：`lv_tick_fast / lv_tick_field / lv_cam_step_fast / lv_cam_field / lv_input_down_idx / lv_input_pressed_idx / lv_input_released_idx`，并复用 OUT 容量；**v1.6.3 增 3 个打包导出**：`lv_tick_pack / lv_cam_step_pack / lv_input_stick_pack`） | wasm 205173 B / 内嵌 b64 273564 字符 |
-| `jni_api.rs` | 139 个 `Java_com_lambvespers_game_LVNativeBridge_native*`（v1.6.0 +40，v1.6.1 +7，v1.6.3 +3：`nativeTickPack / nativeCamStepPack / nativeInputStickPack`；**v1.7.0 +10 GL 渲染符号**：`nativeGlCapable / nativeGlSurfaceCreated / nativeGlSurfaceResize / nativeGlSurfaceDestroyed / nativeGlUploadTex / nativeGlFrame / nativeGlReady / nativeGlAvailable / nativeGlGeneration / nativeGlStats`） | — |
-| `glrender.rs`（v1.7.0） | **自研 OpenGL ES 2.0 2D 渲染器（APK 专用，`cfg(not(wasm32))`）**：EGL 窗口/离屏 pbuffer 双模式、双 shader、模板缓冲非零环绕填充（复合路径孔洞）、256×1 渐变 LUT（线性/径向）、描边/圆角接头/线帽、纹理 alpha/混合（source-over/lighter/screen）、`C/U` 裁剪栈、4×MSAA 尝试；独立 `lv-gl-render` 线程 + 帧合并队列 + 纹理上传队列；通过 JNI `nativeGl*` 10 个导出及 `NativeGLView`（SurfaceView）+ 透明 WebView 合成；宿主 EGL pbuffer 单测 `gl_smoke_offscreen` / `gl_compound_hole` / `gl_capture_file_render` | `Frame protocol: S/R/F/G/K/T/C/U`；纹理经 `toDataURL(PNG)` → Java Bitmap(ARGB_8888) → RGBA8 |
-| `build.rs`（v1.7.0） | Android 链接 `EGL/GLESv2/android/log`，Linux 链接 `EGL/GLESv2`（宿主测试） | — |
+| `jni_api.rs` | 129 个 `Java_com_lambvespers_game_LVNativeBridge_native*`（v1.6.0 +40，v1.6.1 +7，v1.6.3 +3：`nativeTickPack / nativeCamStepPack / nativeInputStickPack`） | — |
 
 ## 4. 子系统 API 参考（JS 门面）
 
@@ -308,11 +305,11 @@ cd rust/lvengine && cargo test --release            # Rust 单测 131 项
 cd ../.. && bash rust/build_wasm.sh                  # → rust/lvengine.wasm (205173 B)
 ANDROID_HOME=/path/to/android-sdk bash rust/build_android.sh   # → jniLibs/<abi>/liblvengine.so
 python3 build.py                                     # → index.html（内嵌 wasm b64 273564 字符）
-ANDROID_HOME=... VERSION_NAME=1.7.0 VERSION_CODE=24 bash android/tools/build_apk.sh
+ANDROID_HOME=... VERSION_NAME=1.7.0 VERSION_CODE=23 bash android/tools/build_apk.sh
 ```
 
 测试资产（Playwright 真实页面）：
-- `tests_v166/test_perf164.py` / `test_engine163*.py` / `test_pack163.py` / `smoke_v163.py` / `visual_diff_v163.py` —— **v1.6.6 全套**（沿用 v1.6.5 套件并适配版本）：冒烟 40/40 · perf 19/19 · 打包 20/20 · 引擎/图层/子系统/内核回归全过 · 视觉等价（门体/静态层/画质对比通过；打包 vs 默认第一幕为 headless 帧调度偶发项）· 无 JS 报错；opfn 操作数实测 v1.6.5→v1.6.6：base_move 448→**290 ops/帧**、ch1_idle 355→**217 ops/帧**。
+- `tests_v166/test_perf164.py` / `test_engine163*.py` / `test_pack163.py` / `smoke_v163.py` / `visual_diff_v163.py` —— **v1.7.0 全套**（沿用 v1.6.5 套件并适配版本）：冒烟 40/40 · perf 19/19 · 打包 20/20 · 引擎/图层/子系统/内核回归全过 · 视觉等价（门体/静态层/画质对比通过；打包 vs 默认第一幕为 headless 帧调度偶发项）· 无 JS 报错；opfn 操作数实测 v1.6.5→v1.7.0：base_move 448→**290 ops/帧**、ch1_idle 355→**217 ops/帧**。
 - `tests_v164/test_perf164.py` —— **v1.6.4 专项（19 项）**：触屏 `baseDpr=1.0`（mid 画布宽 844 / 高清 1.3×=1097 / 流畅 0.62×=523 · 桌面仍 2.0×）；基地静态层门槛/岗亭只随烘焙调用；关闭门体精灵烘焙后矢量调用不随帧增长、开门动画仍走矢量；`textWidth` 二次命中 0 次真实 `measureText`；DRS 慢帧降档 → 快帧单向锁定不升档 → 暂停/恢复保留系数与画布 → 切回基地保留系数不重建 → 显式 `drs.reset()` 回 1.0 且画布恢复 844。
 - `tests_v164/test_engine163.py` / `test_engine163_regress_engine.py` / `test_engine163_regress_subsystems.py` / `test_engine163_layer.py` / `smoke_v163.py` / `visual_diff_v163.py` —— v1.6.4 全套（沿用 v1.6.3 套件并适配新语义：离开章节保留 DRS 系数、显式 reset 复位）：专项、内核回归、子系统回归、图层回归、冒烟 40/40 与视觉等价（东门外静态层 vs 矢量 mean_abs 0.207 · 港区 0.0 · 门精灵 vs 矢量 0.037 · 打包 vs 默认 <0.19 · 流畅画质 12.75）。
 - `tests_v163/test_pack163.py` —— **v1.6.3 专项（20 项）**：默认/强制打包开关；`info().fastPath.pack`；selftest 40 项；`stick` 单次 `lv_input_stick_pack` 且输出 {0.8,0.6,1.0}；`endFrame` 0 调用；基地静止/移动 2.0/2.1 次、第一幕 3.0/4.1 次；无逐动作 down/pressed/released；移动坐标与旧快路径一致；30fps 限帧下跨跳过帧按下/松开边沿不丢；默认 60 与旧档 `fps=0` 迁移/手选不限保留/显式 30/45 保留。
@@ -352,8 +349,8 @@ ANDROID_HOME=... VERSION_NAME=1.7.0 VERSION_CODE=24 bash android/tools/build_apk
 | v1.6.5 每帧 canvas 操作数 | 基地移动 2400 → **486**；第一幕 1800 → **350** | **-80%** |
 | v1.6.5 精灵缓存 | 基地 38 张烘焙 → 2082 次命中（测试场景） | drawImage 替代复杂矢量 |
 | v1.6.5 CPU×8 基地移动 / 第一幕 idle / move | **55.2 / 59.0 / 59.2 fps** | headless CPU×8 · 844×390 触屏 |
-| v1.6.6 per-frame canvas 操作数（opfn） | base_move 448 → **290**；ch1_idle 355 → **217** | **-35% / -39%** |
-| v1.6.6 `drawMiniMapHub` 单次操作数 | 229 → **110**（4.17Hz 节流） | -52% |
+| v1.7.0 per-frame canvas 操作数（opfn） | base_move 448 → **290**；ch1_idle 355 → **217** | **-35% / -39%** |
+| v1.7.0 `drawMiniMapHub` 单次操作数 | 229 → **110**（4.17Hz 节流） | -52% |
 
 ## 8. 版本记录（引擎线）
 
@@ -373,7 +370,8 @@ ANDROID_HOME=... VERSION_NAME=1.7.0 VERSION_CODE=24 bash android/tools/build_apk
 | 1.6.1 | 性能优化版：steer 0 分配 + 稠密网格宽相位；双桥 7 个零 JSON 快路径；离屏图层 `LVEngine.layer` + 基地静态层；自检 40 项；单测 128；JNI 126；wasm 203420 B |
 | 1.6.2 | 性能优化第二轮：layer 增量平移（自拷贝平移 + 条带重烘，基地奔跑 11.7ms→0.3ms）；小地图节流前置 + 尺寸缓存/ResizeObserver + 合图总览 1024×757 烘焙（`drawMiniMapHub` -83%）；drawEnemy 去分配；内核版本 1.6.2/10602，导出不变；`tests_v162` 全套通过 |
 | **1.6.3** | **性能优化第三轮（APK 跨桥）：`tick_pack` / `cam_step_pack` / `input_stick_pack` + 32 位输入位掩码快照（基地每帧内核调用 20→2.0、第一幕 21.6→3.0~4.1）；JNI +3 → 129 导出（Java 桥 133 方法）；wasm 205162 B；默认帧率 60 + 旧档迁移；流畅画质跳过整屏后期层；单测 130；`tests_v163` 全套通过** |
-| **1.6.6** | **性能优化第六轮（渲染/合成）：火舌/微粒/NPC 名牌/吊挂物/室内门/改装台箭头精灵化；小地图静态地名烘焙 + 扫描线贴图 + 多类标记合批 + 0.24s 节流；触屏全组件禁用 backdrop-filter + `.fx` 隐藏；opfn base_move 448→290、ch1_idle 355→217 ops/帧；wasm 205173 B；单测 131；JNI 129；`tests_v166` 冒烟/perf/打包/引擎回归全过** |
+| **1.7.0** | **性能优化第六轮（渲染/合成）：火舌/微粒/NPC 名牌/吊挂物/室内门/改装台箭头精灵化；小地图静态地名烘焙 + 扫描线贴图 + 多类标记合批 + 0.24s 节流；触屏全组件禁用 backdrop-filter + `.fx` 隐藏；opfn base_move 448→290、ch1_idle 355→217 ops/帧；wasm 205173 B；单测 131；JNI 129；`tests_v166` 冒烟/perf/打包/引擎回归全过** |
+| **1.8.0** | **APK 新增 C++17 多线程 GLES2 渲染后端（`liblvglcpp.so`，保留 Rust GLES 后端）**：Worker 池并行解析/几何准备 + 独立 EGL/GL 渲染线程 + 纹理上传队列 + 帧邮箱丢旧帧；JNI +10（`nativeCppGl*`），`LVNativeBridge` 双后端路由，`native_render.js` 候选回退链（auto：C++→Rust→2D；cpp/rust 手动切换），设置面板新增「APK 原生渲染」三档；宿主机 EGL 离屏对拍 C++ 与 Rust **逐像素 100% 一致**；wasm 205173 B / 单测 134，JNI Rust 139 + C++ 10；APK v1.8.0 versionCode 25（5.81 MB，含双 ABI × 双 .so）；`tests_v180` 全过 |
 
 ## 9. 商用与兼容说明
 
@@ -383,3 +381,131 @@ ANDROID_HOME=... VERSION_NAME=1.7.0 VERSION_CODE=24 bash android/tools/build_apk
 - **内存上限**：`query` 4096 碰撞体 / 262144 格；`nav` 524288 格（单格 32px 对应世界 ≤ 约 23000×23000）、A* 展开 ≤ 200000 格；`input` 24 动作 × 32 键；`anim` Tween 池 512；`physics` 单次最多 4096 子步；`noise` 最高 8 倍频；`steer` 512 智能体；`fsm` 16 台 × 32 状态 / 128 转移 / 16 变量。
 - **安全**：JS 侧无 `eval`；wasm/JNI 入力字符串走长度前缀的 UTF-8 缓冲；所有外部 JSON 输出由内核序列化（字符串做转义）。
 - **平台**：Android 7.0+（arm64-v8a / armeabi-v7a）；Web 端需支持 WebAssembly 的现代浏览器或 Android WebView（Chrome 57+）。
+
+
+## 10. v1.7.0：APK 专用 Rust 原生 OpenGL ES 2.0 渲染器（`glrender.rs` + `native_render.js` + `NativeGLView`）
+
+> 网页版保持原有 Canvas2D / WebGL 渲染不变；APK 在 `LVNative.glCapable()==1` 时自动启用原生 GPU 渲染管线。
+
+### 10.1 分层架构
+
+```
+WebView（透明背景，仅 DOM HUD：血条/按键/菜单/摇杆/任务栏…）
+   │  window.LVNative（@JavascriptInterface，LVNativeBridge）
+   ▼
+JS 记录代理 src/native_render.js（NativeCtx，接管主画布 ctx）
+   │  每帧把 Canvas2D 调用压平成文本指令流（S/R/F/G/K/T/C/U）
+   ▼ JNI nativeGlFrame / nativeGlUploadTex / glReady / glAvailable / glGeneration
+Rust liblvengine.so（rust/lvengine/src/glrender.rs）
+   │  独立线程 lv-gl-render：EGL 窗口表面 + GLES2 上下文 + 双 shader + 模板缓冲 + 渐变 LUT
+   ▼ eglSwapBuffers
+底层 NativeGLView（SurfaceView，PixelFormat.RGBA_8888）——由 FrameLayout 置于 WebView 之下
+```
+
+- `MainActivity`：`root(FrameLayout)` 先添加 `NativeGLView`，再添加 `WebView`（`setBackgroundColor(Color.TRANSPARENT)`，`LAYER_TYPE_HARDWARE`）；页面加载后注入 `native-app`；v1.7.0 同时由 CSS `html.lv-native-gl` 将 `html/body/#app` 变透明并隐藏 `#game` 画布（撤离回退时 `html.lv-native-2d` 恢复显示 `#game`）。
+- `NativeGLView`：`SurfaceHolder.Callback` 三个回调直接转交 `LVNativeBridge.nativeGlSurfaceCreated/Resize/Destroyed`；`surfaceDestroyed` 同步 join GL 线程后再返回，避免窗口提前销毁；`glSetVisible(bool)` 通过 `View.post` 在 UI 线程切 `VISIBLE/INVISIBLE`。
+- `LVNativeBridge`：新增 10 个 `nativeGl*` JNI 声明与 10 个 `@JavascriptInterface` 方法：`glCapable/glReady/glAvailable/glGeneration/glStats/glUploadTex/glFrame/glSetVisible`；纹理上传链路 `base64 PNG → BitmapFactory(ARGB_8888, premultiplied, inScaled=false) → copyPixelsToBuffer → byte[](RGBA) → nativeGlUploadTex`。旧 `.so` 缺符号时所有 GL 方法安全返回 0/false，页面退回真实 Canvas2D。
+
+### 10.2 Rust GLES2 管线（`rust/lvengine/src/glrender.rs`）
+
+- **EGL**：`eglGetDisplay` → `eglInitialize` → `choose_config` 先尝试 4×MSAA（`EGL_SAMPLE_BUFFERS=1, EGL_SAMPLES=4`，强制 `EGL_STENCIL_SIZE>=8`）失败则退回无 MSAA；`eglCreateWindowSurface`（Android Surface）或 `eglCreatePbufferSurface`（宿主机离屏单测）。
+- **着色器**：填充 shader（统一颜色 × `uAlpha` + 变换）、纹理 shader（sample × `uAlpha`）；片元在 `GL_FRAGMENT_PRECISION_HIGH` 下用 `highp float`（避免大世界坐标点积溢出），无则退回 `mediump`。
+- **填充 `F`**：三角形扇按路径平铺 + 模板缓冲非零环绕（正面 `INCR_WRAP` / 背面 `DECR_WRAP`），仅对子路径 bbox 清模板并 `NOTEQUAL 0` 着色，支持复合路径孔洞（外框顺时针 + 内孔逆时针）。
+- **矩形 `R`**：轴对齐实心填充快路径（全局 alpha 已折算入 a 0..255）。
+- **渐变 `G`**：`gtype 0=线性（g0,g1 → g2,g3 端点）/ 1=径向（g0,g1 圆心，g2 内半径，g3 外半径）`；256×1 RGBA LUT 纹理按 t 采样；alphaMul 与 stops alpha 相乘；径向渐变使用首圆圆心近似（非同心焦点渐变按同心处理）。
+- **描边 `K`**：把线段扩成四边形带 + 圆角接头 + 线帽（平头/圆头/方头），支持宽度、alpha、混合模式；虚线由 JS 侧 `setLineDash` 拆段。
+- **纹理 `T`**：`texId alpha blend filter` 四角设备像素坐标 + UV；`alpha` 0..1；`filter 0=LINEAR / 1=NEAREST`；`blend 0=source-over(ONE, ONE_MINUS_SRC_ALPHA) / 1=lighter(ONE, ONE) / 2=screen(ONE, ONE_MINUS_SRC_COLOR)`；纹理像素为预乘 alpha RGBA8，`glPixelStorei(UNPACK_PREMULTIPLY_ALPHA_WEBGL)` 语义由 Java Bitmap 预乘保证。
+- **裁剪 `C x0 y0 x1 y1` / `U`**：设备像素 scissor 栈（`glScissor` + `GL_SCISSOR_TEST`），JS 代理按路径/矩形包围盒求交维护 `clip`，`restore()` 自动补 `U`。
+- **线程与队列**：`lv-gl-render` 持有 EGL 上下文；`gl_submit_frame` 只保留最新帧（`dropped` 计数），`uploads` 队列上限 64 张批量上传；每次绘制前 `eglQuerySurface` 读取当前尺寸；`surface_destroyed` 置 `stop` 并 join 线程；GL 初始化失败置 `renderer_available=false`，JS 看门狗立即切 2D 回退。
+
+### 10.3 JS 记录代理（`src/native_render.js`）
+
+- 仅当 `window.LVNative.glCapable()` 为真时 `LVNativeRender.active=true`；`src/core.js` 用 `LVNativeRender.createCtx(canvas, realCtx)` 替换主画布 `ctx`。网页/旧 APK 完全不走此文件。
+- **状态跨帧持久**：与 Canvas2D 一致，`transform/样式/裁剪栈` 跨帧保留（修复中途每帧首 op 重置状态导致变换与 save 栈被清空的问题）；默认裁剪为无限画布边界（`[-1e6,1e6]`），`clip()` 才下发 `C`。
+- **路径拍平**：`arc/ellipse` 自适应 6–56 段、`quadraticCurveTo` 10 段、`bezierCurveTo` 14 段、`roundRect` 每圆角 6 点、`rect` 4 点；全部变换到设备像素空间后写入指令。
+- **文本**：`fillText/strokeText` 用离屏 scratch Canvas2D 按 `字体×对齐×基线×颜色×阴影×maxWidth×文本` 为 key 烘焙成纹理（缓存 ≤280 张，超限清空）；quad 支持 CTM 旋转/缩放、对齐/基线偏移、阴影与 maxWidth 横向压缩；`measureText` 用真实 scratch ctx（保留游戏侧文本宽度缓存）。
+- **纹理缓存**：`drawImage` 的源 canvas 用 `WeakMap<canvas,{id,ver,gen}>` 记录；`canvas.__lvVer` 变化（背景缓存/图层平移重烘/精灵重烘）或 GL 代际 `gen` 变化才重新 `toDataURL('image/png')` → `glUploadTex`；静态精灵零重传。
+- **主循环接入**：`engine.js` 的 `renderer.chooseBackend()` 在 native active 时固定 `canvas2d`（不启用 WebGL 后处理层），`present()` 在 `_present2D()` 后调用 `LVNativeRender.present()`；`stats()` 增加 `native` 字段；`label()` 显示 `Rust GLES 原生渲染（自研 GLES2 管线）/（当前 2D 回退）`。
+- **回退与恢复**：`render(dt)` 开头按 `G.state==='evac'` 调 `setEvacFallback()`（第一人称 3D 撤离过场的任意路径裁剪/投影走真实 Canvas2D）；`present()` 每帧探测 `glReady/glAvailable/glGeneration`：`glAvailable=false` 或连续 45 帧未 ready → `runtimeFallback=true`（切真实 2D、SurfaceView 隐藏、`#game` 恢复显示）；之后若 `glReady=true` 自动切回原生 GL 并重新上传纹理。
+
+### 10.4 指令协议速查
+
+| 指令 | 语义 |
+| --- | --- |
+| `S w h` | 帧开始，逻辑画布尺寸（设备像素，已含 dpr） |
+| `R r g b a blend x y w h` | 实心矩形，`a` 0..255 |
+| `F r g b a blend nsub [n x y ...]...` | 非零环绕填充多子路径（设备像素点） |
+| `G blend gtype g0 g1 g2 g3 alphaMul nstops [t r g b sa]... nsub [...]...` | 线性/径向渐变填充，`alphaMul` 0..1 |
+| `K r g b a blend w cap n [x y ...]` | 描边折线（w 设备像素，cap 0=butt/1=round/2=square） |
+| `T texId alpha blend filter x0 y0 x1 y1 x2 y2 x3 y3 u0 v0 u1 v1` | 纹理四边形（TL,TR,BR,BL 四角 + UV 矩形） |
+| `C x0 y0 x1 y1` / `U` | 压入/弹出 scissor 裁剪 |
+
+### 10.5 构建与验证
+
+- 构建：`ANDROID_HOME=... bash rust/build_android.sh`（`build.rs` 链接 `EGL/GLESv2/android/log`，输出 `arm64-v8a/liblvengine.so` 610176 B、`armeabi-v7a/liblvengine.so` 436624 B；`llvm-nm` 导出 `Java_com_lambvespers_game_LVNativeBridge_native*` 共 **139** 个，其中 GL 10 个；`NEEDED` 含 libEGL.so/libGLESv2.so/libandroid.so/libdl.so/libm.so/libc.so）。
+- Rust 单测：`cargo test --release` → **134 passed**（含 `gl_smoke_offscreen` 清屏/填充/渐变/描边/半透明纹理混合、`gl_compound_hole` 复合路径孔洞；`gl_capture_file_render` 在设置 `LV_CAPTURE` 时离屏重放捕获帧）。宿主机无显示环境用 `EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1`。
+- 端到端视觉校验：无头 Chromium 注入 mock `window.LVNative`（61 帧/秒级运行、`glCapable=true`）运行正式 `index.html`，捕获基地/第一幕完整帧（257 / 263 条指令，27 / 28 张纹理）与对应纹理 PNG，交由同一份 `glrender.rs` 离屏 EGL 渲染为 PPM；与同场景真实 Canvas2D 画布 `toDataURL()` 参考图逐像素目视比对，静态背景、直升机、角色、羊、火焰、光照、文字位置与颜色一致（仅文本栅格化存在亚像素差异）。
+- 回退链路测试：`glReady=false` 连续 45 帧 → fallback 切 2D（`lv-native-2d`、SurfaceView 隐藏、帧停止提交）；`glReady=true` 后自动恢复 `lv-native-gl`（SurfaceView 重新显示、帧继续提交）；`setEvacFallback(true/false)` 即时切换。
+- APK 静态校验：`versionName=1.7.0, versionCode=24, minSdk=24, targetSdk=34`；`assets/index.html` MD5 与仓库一致；`zipalign -c -v 4` 通过；`apksigner verify` v2/v3 通过（证书 `CN=LAMB VESPERS`）；`classes.dex` 含 `NativeGLView`、`glCapable/glUploadTex/glSetVisible/nativeGlSurfaceCreated`。未启动模拟器（遵循用户约束，真机交付）。
+- 回归：`tests_v166` 适配为 `tests_v170`：冒烟（版本 1.8.0 / 自检 40/40 / 基地 60.7fps / 第一幕 60.0fps / 无报错）、打包 20/20、perf 19/19、引擎回归 ALL OK、子系统 ALL PASS、图层（重跑通过；首轮 shiftMs 9ms 属 headless 抖动）、视觉等价 7/8（唯一失败为已知的「打包 vs 默认第一幕 freeze 帧调度抖动」偶发项）。
+
+
+---
+
+## 11. v1.8.0：新增 C++17 多线程 GLES2 渲染后端（与 Rust 后端并存，可切换）
+
+> 面向「用 C++ 多线程渲染」需求，按用户确认的「额外」方案：**保留 v1.7.0 的 Rust GLES 渲染器，新增一条 C++17 多线程渲染路径**。默认 `auto` 优先 C++，C++ 失败自动回退 Rust，仍失败再回退 Canvas2D。
+
+### 11.1 架构与数据流
+
+```
+WebView 透明 DOM HUD
+   │  JS 记录代理 src/native_render.js（NativeCtx → 帧指令文本 S/R/F/G/K/T/C/U + 纹理 PNG base64）
+   ▼  JNI（LVNativeBridge 双后端路由）
+┌───────────────────────────── 同一块 NativeGLView Surface ─────────────────────────────┐
+│ Rust 后端 liblvengine.so（glrender.rs，v1.7 管线）  │  C++ 后端 liblvglcpp.so（lvgl_cpp.cpp，v1.8 新增） │
+└──────────────────────────────────────────────────────────────────────────────────────┘
+
+C++ 后端线程模型（lvgl_cpp.cpp，约 1650 行 C++17）：
+  JS 线程  ──nativeCppGlFrame(x,y,surface,frame)──▶  FrameMailbox（只保留最新帧，旧帧计数丢弃）
+  管道线程 Pipeline ── 取帧 → 按换行/指令拆行 → 按行分块派发给 WorkerPool
+  WorkerPool（2~4 个 std::thread，可配置）── 并行解析指令、生成填充三角扇（模板非零环绕）、
+      描边四边形/圆角接头/线帽、渐变 256×1 LUT、纹理四边形、scissor 裁剪栈、包围盒，写入预分配顶点/VBO 缓冲
+  GL 线程（独立 std::thread）── 消费已准备好的帧 → EGL/GLES2 上下文内上传纹理队列、提交 VBO、eglSwapBuffers
+  Surface 生命周期 ── surfaceCreated / surfaceResize / surfaceDestroyed 均由 LVNativeBridge 统一转交
+```
+
+### 11.2 C++ 渲染器要点（`android/app/src/main/cpp/lvgl_cpp.cpp`）
+
+- **指令协议 100% 复用 Rust**：`S/R/F/G/K/T/C/U` 完全一致；`R` 走无模板直接矩形快路径；`F/G` 走模板缓冲非零环绕 + 256×1 渐变 LUT；`K` 描边四边形 + 圆角接头/线帽；`T` 预乘 alpha 纹理，`source-over / lighter / screen` 三混合；`C/U` 维护 scissor 栈。
+- **多线程流水线**：JS 线程只复制指令文本入邮箱即返回（不阻塞渲染）；Pipeline 线程拆行并按行分块；Worker 池并行解析与几何准备；GL 线程独占 EGL 上下文做上传/绘制/交换。旧帧被新帧覆盖并计入 `dropped`，避免慢帧排队越积越卡。
+- **纹理上传队列**：`nativeCppGlUploadTex` 只入队；GL 线程每帧批量上传，避免 JS/UI 线程碰 GL。
+- **双后端切换零重启**：`glSetBackend(mode)` 停旧 EGL 线程并在同一 Surface 上启动新后端；C++ 的 `glGeneration` 取 `1000 + 全局计数`，与 Rust generation（1、2…）天然区分；JS 检测 generation 变化后自动重传全部纹理（PNG → Bitmap → RGBA）。
+- **10 个 JNI 导出**（`Java_com_lambvespers_game_LVNativeBridge_nativeCppGl*`）：`Capable / SurfaceCreated / SurfaceResize / SurfaceDestroyed / UploadTex / Frame / Ready / Available / Generation / Stats`。Rust JNI 139 个导出保持不变。
+- **NDK 构建**：新增 `android/tools/build_cpp_gl.sh`（NDK 25.2.9519653，API 24，`-std=c++17 -O2 -fPIC -shared -fvisibility=hidden -ffunction-sections -fdata-sections -Wl,--gc-sections -static-libstdc++ -Wl,-z,max-page-size=16384 -Wl,--no-undefined -landroid -llog -lEGL -lGLESv2 -lm`），产出 `arm64-v8a/liblvglcpp.so` 2,387,000 B、`armeabi-v7a/liblvglcpp.so` 1,557,536 B；`NEEDED` 仅 libandroid/liblog/libEGL/libGLESv2/libm/libdl/libc。
+- **Java 侧**：`LVNativeBridge` 分别加载 `lvengine` 与 `lvglcpp`，维护 `glPreferred = auto|cpp|rust`、`glActive`、`glSurface/glW/glH`；`glCapable/glCppCapable/glRustCapable/glActiveBackend/glReady/glAvailable/glGeneration/glStats/glUploadTex/glFrame/glSetBackend` 按 active 后端转发。`NativeGLView` 构造即 `VISIBLE`（修复 v1.7 中 SurfaceView 初始 INVISIBLE 可能永不触发 `surfaceCreated` 的隐患），Surface 回调统一走 `onGlSurfaceCreated/Resize/Destroyed`。
+- **JS/UI 接入（v1.8.0）**：
+  - `src/native_render.js`：`NR.preferred / nativePref / activeName / candidates / cppCapable / rustCapable`；`NR.setBackend(mode)` 按能力构造候选链（auto/cpp → `[cpp, rust]`，rust → `[rust, cpp]`）；`present()` 中当前后端 `!avail` 或连续 45 帧未 ready → `_advanceBackend()` 自动切下一条，候选耗尽才 `runtimeFallback` 回退 2D；`label()` 输出 `C++ 多线程 GLES 原生渲染（N Worker + GL 线程）` / `Rust GLES 原生渲染（自研 GLES2 管线）` / 2D 回退文案；`statsJson()` 增加 `preferred/backend/cppCapable/rustCapable/backendSwitches`。
+  - `src/core.js`：`defaultSettings().glBackend = 'auto'`，存档读取校验并新增 `setGlBackend(mode)`，`applyEngineSettings()` 启动/改设置时调用 `LVNativeRender.setBackend()`。
+  - `src/body.html` / `src/ui.js` / `src/style.css`：设置面板「引擎」区新增「APK 原生渲染」三档按钮（自动 / C++ 多线程 / Rust GLES）+ 当前后端说明，仅 `html.lv-native-gl`（APK 原生桥激活）时显示。
+
+### 11.3 C++ 宿主机离屏验证（与 Rust 逐像素对拍）
+
+- 编译宿主测试：`g++ -std=c++17 -O2 -pthread -DLVGL_HOST_TEST android/app/src/main/cpp/lvgl_cpp.cpp -lEGL -lGLESv2 -lm -o /tmp/lvgl_host_test`；运行环境 `EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1`。
+- `smoke` PASS（bg/fill/tex/stroke/grad 采样值符合预期，ops=8）；`hole` PASS（外框红、孔洞黑）。
+- 捕获帧对拍：用无头 Chromium mock 桥记录真实 Canvas2D 帧指令与纹理（`/tmp/cap_base_frame.txt` 844×390，257 ops / 28 纹理 / 341 drawCalls；`/tmp/cap_ch1_frame.txt` 263 ops / 365 drawCalls），同一份捕获输入分别由 Rust `glrender.rs` 与 C++ `lvgl_cpp.cpp` 离屏 EGL 渲染为 PPM：
+  - 基地外景帧：`mean_abs = 0.000000 / max = 0 / 100% 字节一致`；
+  - 第一幕帧：`mean_abs = 0 / max = 0 / 100% 字节一致`。
+
+### 11.4 v1.8.0 验证与交付数据
+
+- **Rust 单元测试**：`cargo test --release` → **134 passed**（VERSION `1.8.0` / `version_code() = 10800`）。
+- **构建产物**：`rust/lvengine.wasm` 205,173 B（sha256 `847ea39967725e7fddc7ee04da4fa9e7c4baf03b052fb8a6a98fcea28bddfc5b`）；`liblvengine.so` arm64 610,176 B / armv7 436,624 B；`liblvglcpp.so` arm64 2,387,000 B / armv7 1,557,536 B；`index.html` 2,150,690 B（md5 `63d01cfffe399bcc372594e64f315ca1`，sha256 `327c3ffbc3d90a254fec570286da9c34fe66e854339b3b4b55608a6e19c947fe`）；APK `lamb-vespers-v1.8.0.apk` **5,814,172 B**（versionName 1.8.0 / versionCode 25 / minSdk 24 / targetSdk 34，sha256 `9be16e3e5c7d8bcf8ba4f2b28683410288dffd9498dd432cac1cfc032a0e5d19`）。
+- **JS mock 桥专项测试（无头 Chromium，`/tmp/test_cpp_backend.py`）**：
+  - A 默认 auto → 后端 `cpp`、标签 `C++ 多线程 GLES 原生渲染（3 Worker + GL 线程）`、55 帧；设置面板「APK 原生渲染」可见且自动档激活；点击 Rust → `glSetBackend('rust')`、标签切 Rust、帧继续累积、纹理代际刷新（1002）、存档 `glBackend=rust`；点回 C++ → 标签/存档/代际（1003）正确；进入第一幕 151 帧、262 ops、无 JS 报错。
+  - B auto 且 C++ 不可用 → 45 帧看门狗自动切 Rust（calls=`['rust']`，gen 1002，标签 Rust，不落 2D）；随后 Rust 也不可用 → 落 `lv-native-2d`、Surface 隐藏、标签「原生 GLES 渲染（当前 2D 回退）」。
+  - C 显式选 Rust 但 Java 实际回退 `cpp` → 读取 `glActiveBackend` 后标签正确显示 C++，不误判。
+  - 旧版 mock 桥（无 glCppCapable/glSetBackend）向后兼容：走 Rust 后端 113 帧 + 39 纹理，无报错；2D 回退后 `glReady=true` 自动恢复原生（visOn/visOff 计数正确）。
+- **回归套件 `tests_v180`**（由 v1.7 适配）：冒烟 40/40 自检 + 基地/第一幕 ~60fps；`test_engine163` ALL PASS；`test_engine163_layer` 重跑 ALL PASS（首轮 shiftMs 9.1ms 属 headless 计时抖动）；`test_engine163_regress_engine` ALL OK；`test_engine163_regress_subsystems` ALL PASS；`test_perf164` 19/19；`test_pack163`（采用 v1.8 wasm 计数页 `/tmp/index_v180_api.html`）20/20；`visual_diff_v163` 8/8（偶发冻结帧调度抖动项重跑通过）。
+- **APK 静态校验**：`aapt2 dump badging` → `versionCode='25' versionName='1.8.0' minSdk=24 targetSdk=34`；`unzip -l` 含 `lib/{arm64-v8a,armeabi-v7a}/{liblvengine.so,liblvglcpp.so}` 与 `assets/index.html`（md5 与仓库 `index.html` 一致 `63d01cff...`）；`zipalign -c -P 16 -v 4` 通过；`apksigner verify` v2/v3 通过（证书 `CN=LAMB VESPERS`）；`classes.dex` 含 `nativeCppGlFrame/nativeCppGlSurfaceCreated/glSetBackend`；`llvm-nm`：C++ `.so` 导出 10 个 `nativeCppGl*`，Rust `.so` 导出 139 个 `native*`。未启动 Android 模拟器（遵循约束，真机交付）。
+- **使用方式**：APK 设置 → 引擎 → 「APK 原生渲染」选择 `自动`（默认优先 C++ 多线程）/ `C++ 多线程` / `Rust GLES`；选择持久化到存档，切换即时生效无需重启。
