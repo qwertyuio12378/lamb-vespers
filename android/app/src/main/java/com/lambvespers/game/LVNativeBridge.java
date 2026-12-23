@@ -1,6 +1,12 @@
 package com.lambvespers.game;
 
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.util.Base64;
 import android.webkit.JavascriptInterface;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 
 /**
  * LVEngine Rust 原生内核的 JS 桥（v1.6.6）
@@ -37,6 +43,9 @@ import android.webkit.JavascriptInterface;
 public final class LVNativeBridge {
 
     private static final boolean LOADED;
+
+    /** v1.7.0：底层原生 GL SurfaceView（由 MainActivity 注入；glSetVisible 在 UI 线程切换其可见性） */
+    public static volatile NativeGLView glView;
 
     static {
         boolean ok = false;
@@ -771,6 +780,91 @@ public final class LVNativeBridge {
     }
 
 
+    // ---------------------------------------------------------------- v1.7.0 原生 GLES2 渲染器桥（Rust glrender.rs）
+
+    /** 原生 GL 渲染器能力探测（旧版 .so 缺符号时返回 0，页面优雅退回 Canvas2D） */
+    @JavascriptInterface
+    public int glCapable() {
+        if (!LOADED) return 0;
+        try { return nativeGlCapable(); } catch (Throwable t) { return 0; }
+    }
+
+    @JavascriptInterface
+    public int glReady() {
+        if (!LOADED) return 0;
+        try { return nativeGlReady(); } catch (Throwable t) { return 0; }
+    }
+
+    @JavascriptInterface
+    public int glAvailable() {
+        if (!LOADED) return 1;
+        try { return nativeGlAvailable(); } catch (Throwable t) { return 1; }
+    }
+
+    @JavascriptInterface
+    public int glGeneration() {
+        if (!LOADED) return 0;
+        try { return nativeGlGeneration(); } catch (Throwable t) { return 0; }
+    }
+
+    @JavascriptInterface
+    public String glStats() {
+        if (!LOADED) return "{}";
+        try { return nativeGlStats(); } catch (Throwable t) { return "{}"; }
+    }
+
+    /** 上传一张纹理：PNG base64 → Bitmap(ARGB_8888, premultiplied) → RGBA 字节 → Rust 纹理队列 */
+    @JavascriptInterface
+    public int glUploadTex(int id, int w, int h, String b64png) {
+        if (!LOADED || b64png == null || w <= 0 || h <= 0) return 0;
+        Bitmap bmp = null;
+        try {
+            byte[] png = Base64.decode(b64png, Base64.DEFAULT);
+            BitmapFactory.Options opt = new BitmapFactory.Options();
+            opt.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            opt.inScaled = false;
+            opt.inPremultiplied = true;
+            bmp = BitmapFactory.decodeByteArray(png, 0, png.length, opt);
+            if (bmp == null) return 0;
+            int bw = bmp.getWidth(), bh = bmp.getHeight();
+            if (bw <= 0 || bh <= 0) return 0;
+            if (bmp.getConfig() != Bitmap.Config.ARGB_8888) {
+                Bitmap conv = bmp.copy(Bitmap.Config.ARGB_8888, true);
+                if (conv == null) return 0;
+                bmp.recycle(); bmp = conv;
+            }
+            ByteBuffer buf = ByteBuffer.allocateDirect(bw * bh * 4).order(ByteOrder.LITTLE_ENDIAN);
+            bmp.copyPixelsToBuffer(buf);
+            byte[] px = new byte[bw * bh * 4];
+            buf.rewind(); buf.get(px);
+            return nativeGlUploadTex(id, bw, bh, px) ? 1 : 0;
+        } catch (Throwable t) {
+            return 0;
+        } finally {
+            if (bmp != null) { try { bmp.recycle(); } catch (Throwable ignored) { } }
+        }
+    }
+
+    /** 提交一帧记录指令流（纯文本协议，见 src/native_render.js） */
+    @JavascriptInterface
+    public int glFrame(String frame) {
+        if (!LOADED || frame == null) return 0;
+        try { return nativeGlFrame(frame) ? 1 : 0; } catch (Throwable t) { return 0; }
+    }
+
+    /** 底层原生 SurfaceView 显隐（2D 回退时隐藏，原生渲染时显示） */
+    @JavascriptInterface
+    public void glSetVisible(final boolean visible) {
+        final NativeGLView v = glView;
+        if (v == null) return;
+        v.post(new Runnable() {
+            @Override
+            public void run() {
+                try { v.setVisibility(visible ? NativeGLView.VISIBLE : NativeGLView.INVISIBLE); } catch (Throwable ignored) { }
+            }
+        });
+    }
+
     // ---------------------------------------------------------------- JNI（Rust: rust/lvengine/src/jni_api.rs）
 
     private static native String nativeVersion();
@@ -1028,4 +1122,25 @@ public final class LVNativeBridge {
     private static native String nativeFsmDump();
 
     private static native String nativeFsmStats();
+
+    // —— 原生 GLES2 渲染器（v1.7.0，Rust glrender.rs）——
+    private static native int nativeGlCapable();
+
+    static native boolean nativeGlSurfaceCreated(android.view.Surface surface, int w, int h);
+
+    static native void nativeGlSurfaceResize(int w, int h);
+
+    static native void nativeGlSurfaceDestroyed();
+
+    private static native boolean nativeGlUploadTex(int id, int w, int h, byte[] pixels);
+
+    private static native boolean nativeGlFrame(String frame);
+
+    private static native int nativeGlReady();
+
+    private static native int nativeGlAvailable();
+
+    private static native int nativeGlGeneration();
+
+    private static native String nativeGlStats();
 }

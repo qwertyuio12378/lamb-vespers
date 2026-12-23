@@ -4,9 +4,9 @@
 
 use crate::engine::Engine;
 use crate::VERSION;
-use jni::objects::{JClass, JDoubleArray};
+use jni::objects::{JByteArray, JClass, JDoubleArray, JObject, JString};
 use jni::JNIEnv;
-use jni::sys::{jdouble, jint, jstring};
+use jni::sys::{jboolean, jdouble, jint, jobject, jstring};
 use std::ptr;
 use std::sync::Mutex;
 
@@ -1440,4 +1440,127 @@ pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeInputStick
         format!("{:.6},{:.6},{:.6}", sx, sy, len)
     });
     to_jstring(&mut env, s)
+}
+
+
+// ------------------------------------------------------------------ v1.7.0 原生 GLES 渲染器 JNI
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeGlCapable<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jint {
+    1
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeGlSurfaceCreated<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    surface: JObject<'local>,
+    w: jint,
+    h: jint,
+) -> jboolean {
+    extern "C" {
+        fn ANativeWindow_fromSurface(env: *mut std::ffi::c_void, surface: jobject) -> *mut std::ffi::c_void;
+    }
+    let raw = surface.into_raw();
+    let win = unsafe { ANativeWindow_fromSurface(env.get_raw() as *mut std::ffi::c_void, raw as jobject) };
+    if win.is_null() { return 0; }
+    crate::glrender::gl_set_renderer_available(true);
+    if crate::glrender::gl_surface_created(win as usize, w, h) { 1 } else { 0 }
+}
+
+#[cfg(not(target_os = "android"))]
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeGlSurfaceCreated<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    _surface: JObject<'local>,
+    _w: jint,
+    _h: jint,
+) -> jboolean { 0 }
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeGlSurfaceResize<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    w: jint,
+    h: jint,
+) {
+    crate::glrender::gl_surface_resize(w, h);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeGlSurfaceDestroyed<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) {
+    crate::glrender::gl_surface_destroyed();
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeGlUploadTex<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    id: jint,
+    w: jint,
+    h: jint,
+    pixels: JByteArray<'local>,
+) -> jboolean {
+    match env.convert_byte_array(&pixels) {
+        Ok(v) => {
+            if w <= 0 || h <= 0 || v.len() < (w as usize) * (h as usize) * 4 { return 0; }
+            crate::glrender::gl_upload_tex(id as u32, w, h, v);
+            1
+        }
+        Err(_) => 0,
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeGlFrame<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    frame: JString<'local>,
+) -> jboolean {
+    match env.get_string(&frame) {
+        Ok(s) => {
+            let st: String = s.into();
+            if crate::glrender::gl_submit_frame(st) { 1 } else { 0 }
+        }
+        Err(_) => 0,
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeGlReady<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jint {
+    if crate::glrender::gl_ready() { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeGlAvailable<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jint {
+    if crate::glrender::gl_renderer_available() { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeGlGeneration<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jint {
+    crate::glrender::gl_generation()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeGlStats<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jstring {
+    to_jstring(&mut env, crate::glrender::gl_stats_json())
 }

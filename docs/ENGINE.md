@@ -1,4 +1,4 @@
-# LVEngine v1.6.6 —— 商用引擎技术文档
+# LVEngine v1.7.0 —— 商用引擎技术文档
 
 > LVEngine 是《血羔晚祷 · LAMB VESPERS》背后的**自研 2D 游戏引擎**。内核用 Rust 编写（零 unsafe 依赖、std only，Android 侧仅加 `jni` crate），经两条桥同时服务两种运行载体：
 > - **Web / WebView**：`wasm32-unknown-unknown` → `lvengine.wasm`（内嵌进 `index.html`，base64 单文件零外部请求）
@@ -47,6 +47,7 @@
 | `input` | **1.6.5** | **2D 渲染操作数削减 80%：通用精灵缓存（`_sprCache` ≤140 / `bakeSprite` / `drawSpr`）覆盖玩家/掉落物/NPC/设施/车辆/船/羊/角楼/改装台/机炮；标准画质不再逐帧叠整屏胶片后期层（仅撤离或 `fxLevel≥2`）；小地图节流 0.18s；Rust 1.6.5（version_code 10605），单测 131、wasm 205173 B、JNI 129 不变；`tests_v165` 全套通过** |
 | **1.6.3** | 输入映射（动作-键位独占绑定 / 按下-松开边沿 / 摇杆死区与曲线整形）；v1.6.3 打包副本：`tickPack` 随帧下发 32 位 down/pressed/released 位掩码快照（`_snap`），`inputStickPack` 单次过桥整形 |
 | 1.6.5 | 2D 渲染操作数削减 80%：通用精灵缓存（玩家/掉落物/NPC/设施/车/船/羊/角楼/改装台/机炮）、标准画质跳过整屏胶片后期合成、小地图 0.18s；canvas ops 基地 2400→486 / 第一幕 1800→350；CPU×8 55.2/59.0/59.2fps；wasm 205173 B、单测 131、自检 40 |
+| **1.7.0** | **APK 原生 GLES2 渲染器**：Rust 自研 GLES2 管线（模板填充/渐变 LUT/描边/纹理/裁剪/混合/EGL 线程）+ JS Canvas2D 记录代理 `native_render.js` + Java `NativeGLView` SurfaceView/透明 WebView 合成；撤离 3D 过场与 GL 异常自动回退真实 Canvas2D；JNI 导出 139（+10）；两 ABI .so 链接 EGL/GLESv2/android/log；基地/第一幕捕获帧离屏渲染与 Canvas2D 参考视觉一致；网页版保持原渲染 |
 | **1.6.6** | **渲染/合成再减负**：火舌/微粒/NPC 名牌/吊挂物/室内门/改装台箭头精灵化；小地图静态地名入概览 + 扫描线贴图 + 门线/拾取物/NPC/羊群合批（单次 229→110 ops，节流 0.24s）；触屏模式全组件关闭 `backdrop-filter`、隐藏 `.fx`；opfn ops/帧 base_move 448→290（-35%）、ch1_idle 355→217（-39%）；wasm 205173 B、单测 131、JNI 129 不变；`tests_v166` 通过 |
 | `anim` | **1.5.0** | 补间动画（512 容量 Tween 池 / 14 种缓动 / delay / yoyo / loop / 分组取消） |
 | `physics` | **1.5.0** | 运动学圆体碰撞求解（≤7px 子步 / 2 遍顺序推出 / 边界钳制 / 最深穿透探测） |
@@ -66,7 +67,7 @@
 
 | 文件 | 职责 | 关键常量 |
 | --- | --- | --- |
-| `lib.rs` | 版本（`VERSION = "1.6.6"`、`version_code() = 10606`）、模块导出 | — |
+| `lib.rs` | 版本（`VERSION = "1.7.0"`、`version_code() = 10700`）、模块导出 | — |
 | `engine.rs` | 每帧状态机 + 子系统聚合 + 全部 JSON 协议（`overlay_json / info_json / selftest_json` 等）；v1.6.3 `tick_pack`（12 字段，跳过帧 `steps=-1` 且不清输入边沿）/ `cam_step_pack`（8 字段）；**v1.6.4** `set_scene` 不再 `drs.reset()`（保留已学降档系数） | — |
 | `time.rs` | 固定步时钟 + 帧率上限截止时刻累加器 | `STEP = 1/60`、`MAX_STEPS 4` |
 | `drs.rs` | 动态分辨率状态机；**v1.6.4** `hold_after_drop` 降档后单向锁定（仅 `reset()` 解锁） | `MIN 0.55 / MAX 1.0`、窗口 30 帧 |
@@ -85,7 +86,9 @@
 | `steer.rs` | 转向与群集（v1.6.0，v1.6.1 性能）：`SteerSystem`（512 智能体池、8 种行为位掩码、邻居查询、AVOID 走 `QueryWorld` 射线）；v1.6.1 全缓冲复用 + 稠密均匀网格宽相位（`gridSteps` 统计） | `MAX_STEER_AGENTS 512`、`ATT_SEEK 1 … ATT_AVOID 128`、`STEER_GRID_MIN 96`、`STEER_GRID_MAX_CELLS 4096`、密度阈值 8% |
 | `fsm.rs` | 有限状态机（v1.6.0）：`FsmSystem`（事件/每帧守卫/超时、变量、通配 from、JSON dump/stats） | `MAX_FSM_MACHINES 16`、`STATES 32`、`TRANSITIONS 128`、`VARS 16` |
 | `wasm_api.rs` | wasm C ABI（`lv_*` 导出 + `lv_call(op)` JSON 通道；v1.6.0 增 40 个导出：`lv_noise_*` 7 / `lv_steer_*` 16 / `lv_fsm_*` 17；**v1.6.1 增 7 个零 JSON 快路径**：`lv_tick_fast / lv_tick_field / lv_cam_step_fast / lv_cam_field / lv_input_down_idx / lv_input_pressed_idx / lv_input_released_idx`，并复用 OUT 容量；**v1.6.3 增 3 个打包导出**：`lv_tick_pack / lv_cam_step_pack / lv_input_stick_pack`） | wasm 205173 B / 内嵌 b64 273564 字符 |
-| `jni_api.rs` | 129 个 `Java_com_lambvespers_game_LVNativeBridge_native*`（v1.6.0 +40，v1.6.1 +7，v1.6.3 +3：`nativeTickPack / nativeCamStepPack / nativeInputStickPack`） | — |
+| `jni_api.rs` | 139 个 `Java_com_lambvespers_game_LVNativeBridge_native*`（v1.6.0 +40，v1.6.1 +7，v1.6.3 +3：`nativeTickPack / nativeCamStepPack / nativeInputStickPack`；**v1.7.0 +10 GL 渲染符号**：`nativeGlCapable / nativeGlSurfaceCreated / nativeGlSurfaceResize / nativeGlSurfaceDestroyed / nativeGlUploadTex / nativeGlFrame / nativeGlReady / nativeGlAvailable / nativeGlGeneration / nativeGlStats`） | — |
+| `glrender.rs`（v1.7.0） | **自研 OpenGL ES 2.0 2D 渲染器（APK 专用，`cfg(not(wasm32))`）**：EGL 窗口/离屏 pbuffer 双模式、双 shader、模板缓冲非零环绕填充（复合路径孔洞）、256×1 渐变 LUT（线性/径向）、描边/圆角接头/线帽、纹理 alpha/混合（source-over/lighter/screen）、`C/U` 裁剪栈、4×MSAA 尝试；独立 `lv-gl-render` 线程 + 帧合并队列 + 纹理上传队列；通过 JNI `nativeGl*` 10 个导出及 `NativeGLView`（SurfaceView）+ 透明 WebView 合成；宿主 EGL pbuffer 单测 `gl_smoke_offscreen` / `gl_compound_hole` / `gl_capture_file_render` | `Frame protocol: S/R/F/G/K/T/C/U`；纹理经 `toDataURL(PNG)` → Java Bitmap(ARGB_8888) → RGBA8 |
+| `build.rs`（v1.7.0） | Android 链接 `EGL/GLESv2/android/log`，Linux 链接 `EGL/GLESv2`（宿主测试） | — |
 
 ## 4. 子系统 API 参考（JS 门面）
 
@@ -305,7 +308,7 @@ cd rust/lvengine && cargo test --release            # Rust 单测 131 项
 cd ../.. && bash rust/build_wasm.sh                  # → rust/lvengine.wasm (205173 B)
 ANDROID_HOME=/path/to/android-sdk bash rust/build_android.sh   # → jniLibs/<abi>/liblvengine.so
 python3 build.py                                     # → index.html（内嵌 wasm b64 273564 字符）
-ANDROID_HOME=... VERSION_NAME=1.6.6 VERSION_CODE=23 bash android/tools/build_apk.sh
+ANDROID_HOME=... VERSION_NAME=1.7.0 VERSION_CODE=24 bash android/tools/build_apk.sh
 ```
 
 测试资产（Playwright 真实页面）：
