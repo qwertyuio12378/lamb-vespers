@@ -229,6 +229,63 @@ impl InputState {
         false
     }
 
+    /// v1.6.1：按下标查询按住（省去按名线性扫描；下标 = 动作登记顺序）
+    pub fn down_idx(&self, ai: i32) -> bool {
+        if ai < 0 {
+            return false;
+        }
+        let ai = ai as usize;
+        if ai >= self.actions.len() {
+            return false;
+        }
+        for code in &self.actions[ai].keys {
+            if let Some(ki) = self.key_index(code) {
+                if self.keys[ki].down {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// v1.6.1：按下标查询本帧刚按下
+    pub fn pressed_idx(&self, ai: i32) -> bool {
+        if ai < 0 {
+            return false;
+        }
+        let ai = ai as usize;
+        if ai >= self.actions.len() {
+            return false;
+        }
+        for code in &self.actions[ai].keys {
+            if let Some(ki) = self.key_index(code) {
+                if self.keys[ki].down && self.keys[ki].edge_down {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// v1.6.1：按下标查询本帧刚松开
+    pub fn released_idx(&self, ai: i32) -> bool {
+        if ai < 0 {
+            return false;
+        }
+        let ai = ai as usize;
+        if ai >= self.actions.len() {
+            return false;
+        }
+        for code in &self.actions[ai].keys {
+            if let Some(ki) = self.key_index(code) {
+                if self.keys[ki].edge_up {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// 摇杆向量整形：屏幕坐标 (x, y)（右 / 下为正），死区 dz，曲线 curve。
     /// 输出游戏坐标（x 右、y 上）：幅度 n^curve，n = clamp((mag - dz) / (1 - dz), 0, 1)；死区内输出 0。
     pub fn stick(&mut self, x: f64, y: f64, dz: f64, curve: f64) -> StickVec {

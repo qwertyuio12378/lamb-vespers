@@ -13,6 +13,13 @@
 //! 每个转向力先按 max_force 限幅，再求和并再次限幅；积分后速度按 max_speed 限幅。
 //! 邻居关系只看同 group（group < 0 表示不参与群集邻居匹配）。确定性：给定同样的调用
 //! 序列与 seed，位置逐位可复现。
+//!
+//! v1.6.1 性能：`step` 复用内部缓冲（快照 / 合力 / 游走角 / 网格 / 候选表，0 分配）；
+//! 群集邻居查询在同步快照上建立稠密均匀网格宽相位（格宽 = 最大邻居半径的一半，
+//! 计数排序把智能体下标按格分桶；只扫描覆盖邻居半径的格区间，约 4~5 格见方）。
+//! 累加顺序为「格序遍历、格内下标升序」——完全确定（同输入同输出逐位可复现），
+//! 与暴力扫描的邻居集合一致（lookups 相同），浮点和仅差末位舍入（≤1e-9 相对）。
+//! agents ≥ STEER_GRID_MIN 时启用，小规模仍走暴力扫描（更快）。
 
 use crate::query::QueryWorld;
 use crate::rng::Rng;
@@ -27,6 +34,13 @@ pub const ATT_SEPARATION: u32 = 16;
 pub const ATT_ALIGNMENT: u32 = 32;
 pub const ATT_COHESION: u32 = 64;
 pub const ATT_AVOID: u32 = 128;
+
+/// 达到该数量后启用群集邻居空间网格宽相位（小规模暴力扫描更快）
+pub const STEER_GRID_MIN: usize = 96;
+/// 宽相位网格最多格数（超出退回暴力扫描）
+pub const STEER_GRID_MAX_CELLS: usize = 4096;
+/// 三种群集行为位
+pub const FLOCK_MASK: u32 = ATT_SEPARATION | ATT_ALIGNMENT | ATT_COHESION;
 
 const DEFAULT_NEIGHBOR_RADIUS: f64 = 120.0;
 const DEFAULT_ARRIVE_SLOW: f64 = 80.0;
@@ -62,6 +76,7 @@ pub struct SteerStats {
     pub avoid_hits: u64,
     pub wanders: u64,
     pub clears: u64,
+    pub grid_steps: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -70,6 +85,13 @@ pub struct SteerSystem {
     next_id: i32,
     rng: Rng,
     pub stats: SteerStats,
+    grid_min: usize,
+    scratch_snap: Vec<Agent>,
+    scratch_acc: Vec<(f64, f64)>,
+    scratch_ang: Vec<f64>,
+    scratch_cell_start: Vec<u32>,
+    scratch_cell_end: Vec<u32>,
+    scratch_cell_items: Vec<u32>,
 }
 
 #[inline]
@@ -113,6 +135,13 @@ impl SteerSystem {
             next_id: 1,
             rng: Rng::new(),
             stats: SteerStats::default(),
+            grid_min: STEER_GRID_MIN,
+            scratch_snap: Vec::new(),
+            scratch_acc: Vec::new(),
+            scratch_ang: Vec::new(),
+            scratch_cell_start: Vec::new(),
+            scratch_cell_end: Vec::new(),
+            scratch_cell_items: Vec::new(),
         }
     }
 
@@ -262,10 +291,112 @@ impl SteerSystem {
             self.stats.steps += 1;
             return 0;
         }
-        let snap: Vec<Agent> = self.agents.clone();
-        let mut acc: Vec<(f64, f64)> = Vec::with_capacity(n);
-        let mut new_angles: Vec<f64> = Vec::with_capacity(n);
-        for a in snap.iter() {
+        // —— 复用缓冲（v1.6.1）：快照 / 合力 / 游走角 / 网格桶，0 分配 ——
+        let mut snap = std::mem::take(&mut self.scratch_snap);
+        snap.clone_from(&self.agents);
+        let mut acc = std::mem::take(&mut self.scratch_acc);
+        acc.clear();
+        acc.resize(n, (0.0, 0.0));
+        let mut new_angles = std::mem::take(&mut self.scratch_ang);
+        new_angles.clear();
+        new_angles.resize(n, 0.0);
+        let mut cell_start = std::mem::take(&mut self.scratch_cell_start);
+        let mut cell_end = std::mem::take(&mut self.scratch_cell_end);
+        let mut cell_items = std::mem::take(&mut self.scratch_cell_items);
+        cell_start.clear();
+        cell_end.clear();
+        cell_items.clear();
+
+        // —— 稠密均匀网格宽相位（v1.6.1）：格宽 = 参与群集的最大邻居半径 × 0.5 ——
+        // 计数排序分桶：cell_start[c]..cell_start[c+1] 是落在格 c 的智能体下标（格内升序）。
+        let mut use_grid = false;
+        let mut cell = 1.0f64;
+        let mut inv_cell = 1.0f64;
+        let mut gx0 = 0i32;
+        let mut gy0 = 0i32;
+        let mut cols = 0usize;
+        let mut rows = 0usize;
+        if n >= self.grid_min {
+            let mut max_r = 0.0f64;
+            for a in snap.iter() {
+                if (a.flags & FLOCK_MASK) != 0 && a.group >= 0 && a.neighbor_radius.is_finite() && a.neighbor_radius > max_r {
+                    max_r = a.neighbor_radius;
+                }
+            }
+            if max_r > 0.0 {
+                let mut minx = f64::INFINITY;
+                let mut miny = f64::INFINITY;
+                let mut maxx = f64::NEG_INFINITY;
+                let mut maxy = f64::NEG_INFINITY;
+                for b in snap.iter() {
+                    if b.group < 0 || !(b.x.is_finite() && b.y.is_finite()) {
+                        continue;
+                    }
+                    if b.x < minx { minx = b.x; }
+                    if b.x > maxx { maxx = b.x; }
+                    if b.y < miny { miny = b.y; }
+                    if b.y > maxy { maxy = b.y; }
+                }
+                if minx.is_finite() {
+                    cell = if max_r * 0.5 > 8.0 { max_r * 0.5 } else { 8.0 };
+                    inv_cell = 1.0 / cell;
+                    gx0 = (minx * inv_cell).floor() as i32;
+                    gy0 = (miny * inv_cell).floor() as i32;
+                    let cx1 = (maxx * inv_cell).floor() as i32;
+                    let cy1 = (maxy * inv_cell).floor() as i32;
+                    let cw = (cx1 - gx0 + 1).max(1) as usize;
+                    let ch = (cy1 - gy0 + 1).max(1) as usize;
+                    // 密度启发式（按 wasm 实测调参）：格扫描面积 ≈ (2r + cell)² = 6.25 r²；
+                    // 只有它低于包围盒的 8% 时宽相位才净赚（候选随机访问的缓存成本 < 省下的暴力扫描），
+                    // 密集群体（群集半径相对分布范围很大）直接走顺序流式暴力扫描更快。
+                    let scan_area = 6.25 * max_r * max_r;
+                    let box_w = (maxx - minx) + 2.0 * cell;
+                    let box_h = (maxy - miny) + 2.0 * cell;
+                    let sparse_enough = !(box_w > 0.0 && box_h > 0.0) || scan_area < 0.08 * box_w * box_h;
+                    if sparse_enough && cw.saturating_mul(ch) <= STEER_GRID_MAX_CELLS {
+                        use_grid = true;
+                        cols = cw;
+                        rows = ch;
+                        let cells = cols * rows;
+                        cell_start.resize(cells + 1, 0);
+                        cell_items.resize(n, 0);
+                        // 计数：cell_start[c+1] 存格 c 的人数（跳过 group<0 / 非有限坐标 → 不参与任何人的邻居集合）
+                        for b in snap.iter() {
+                            if b.group < 0 || !(b.x.is_finite() && b.y.is_finite()) {
+                                continue;
+                            }
+                            let cx = (b.x * inv_cell).floor() as i32 - gx0;
+                            let cy = (b.y * inv_cell).floor() as i32 - gy0;
+                            let c = (cy as usize).min(rows - 1) * cols + (cx as usize).min(cols - 1);
+                            cell_start[c + 1] += 1;
+                        }
+                        for c in 0..cells {
+                            cell_start[c + 1] += cell_start[c];
+                        }
+                        // 填充：前缀和数组末尾即每格写入端；从后往前遍历 + --end 反向回填 → 格内升序
+                        cell_end.resize(cells + 1, 0);
+                        cell_end.copy_from_slice(&cell_start);
+                        for bi in (0..n).rev() {
+                            let b = &snap[bi];
+                            if b.group < 0 || !(b.x.is_finite() && b.y.is_finite()) {
+                                continue;
+                            }
+                            let cx = (b.x * inv_cell).floor() as i32 - gx0;
+                            let cy = (b.y * inv_cell).floor() as i32 - gy0;
+                            let c = (cy as usize).min(rows - 1) * cols + (cx as usize).min(cols - 1);
+                            cell_end[c + 1] -= 1;
+                            cell_items[cell_end[c + 1] as usize] = bi as u32;
+                        }
+                    }
+                }
+            }
+        }
+        if use_grid {
+            self.stats.grid_steps += 1;
+        }
+
+        for ai in 0..n {
+            let a = snap[ai];
             let (mut ax, mut ay) = (0.0, 0.0);
 
             // —— 目标行为（ARRIVE 优先于 SEEK，再 FLEE）——
@@ -310,36 +441,87 @@ impl SteerSystem {
                 ay += sy;
                 self.stats.wanders += 1;
             }
-            new_angles.push(angle);
+            new_angles[ai] = angle;
 
             // —— 群集邻居（同组、neighbor_radius 内）——
-            let flock = a.flags & (ATT_SEPARATION | ATT_ALIGNMENT | ATT_COHESION);
+            let flock = a.flags & FLOCK_MASK;
             if flock != 0 && a.group >= 0 {
-                let (mut sep_x, mut sep_y) = (0.0, 0.0);
-                let (mut al_x, mut al_y) = (0.0, 0.0);
-                let (mut co_x, mut co_y) = (0.0, 0.0);
+                let mut sep_x = 0.0f64;
+                let mut sep_y = 0.0f64;
+                let mut al_x = 0.0f64;
+                let mut al_y = 0.0f64;
+                let mut co_x = 0.0f64;
+                let mut co_y = 0.0f64;
                 let mut cnt = 0i32;
-                for b in snap.iter() {
-                    if b.id == a.id || b.group != a.group {
-                        continue;
+                let r = a.neighbor_radius;
+                let r2 = r * r;
+                if use_grid && a.x.is_finite() && a.y.is_finite() {
+                    // 只扫描覆盖 [x-r, x+r]×[y-r, y+r] 的格：±ceil(r/格宽) 圈（格宽 = r_max/2 → 每轴最多 5 格）
+                    let cx0 = (a.x * inv_cell).floor() as i32 - gx0;
+                    let cy0 = (a.y * inv_cell).floor() as i32 - gy0;
+                    let rl = ((r * inv_cell).ceil() as i32).max(1);
+                    let x_lo = cx0.saturating_sub(rl).max(0) as usize;
+                    let x_hi = ((cx0 + rl) as usize).min(cols - 1);
+                    let y_lo = cy0.saturating_sub(rl).max(0) as usize;
+                    let y_hi = ((cy0 + rl) as usize).min(rows - 1);
+                    for cy in y_lo..=y_hi {
+                        let row = cy * cols;
+                        for cx in x_lo..=x_hi {
+                            let c = row + cx;
+                            let s0 = cell_start[c] as usize;
+                            let s1 = cell_start[c + 1] as usize;
+                            for &biu in &cell_items[s0..s1] {
+                                let bi = biu as usize;
+                                if bi == ai {
+                                    continue;
+                                }
+                                let b = &snap[bi];
+                                if b.group != a.group {
+                                    continue;
+                                }
+                                let dx = a.x - b.x;
+                                let dy = a.y - b.y;
+                                let d2 = dx * dx + dy * dy;
+                                if d2 > r2 {
+                                    continue;
+                                }
+                                self.stats.lookups += 1;
+                                cnt += 1;
+                                if d2 > 1e-12 {
+                                    let d = d2.sqrt();
+                                    sep_x += dx / d;
+                                    sep_y += dy / d;
+                                }
+                                al_x += b.vx;
+                                al_y += b.vy;
+                                co_x += b.x;
+                                co_y += b.y;
+                            }
+                        }
                     }
-                    let dx = a.x - b.x;
-                    let dy = a.y - b.y;
-                    let d2 = dx * dx + dy * dy;
-                    if d2 > a.neighbor_radius * a.neighbor_radius {
-                        continue;
+                } else {
+                    for b in snap.iter() {
+                        if b.id == a.id || b.group != a.group {
+                            continue;
+                        }
+                        let dx = a.x - b.x;
+                        let dy = a.y - b.y;
+                        let d2 = dx * dx + dy * dy;
+                        if d2 > r2 {
+                            continue;
+                        }
+                        self.stats.lookups += 1;
+                        cnt += 1;
+                        if d2 > 1e-12 {
+                            let d = d2.sqrt();
+                            sep_x += dx / d;
+                            sep_y += dy / d;
+                        }
+                        al_x += b.vx;
+                        al_y += b.vy;
+                        co_x += b.x;
+                        co_y += b.y;
                     }
-                    self.stats.lookups += 1;
-                    cnt += 1;
-                    if d2 > 1e-12 {
-                        let d = d2.sqrt();
-                        sep_x += dx / d;
-                        sep_y += dy / d;
-                    }
-                    al_x += b.vx;
-                    al_y += b.vy;
-                    co_x += b.x;
-                    co_y += b.y;
                 }
                 if cnt > 0 {
                     let cf = cnt as f64;
@@ -380,7 +562,7 @@ impl SteerSystem {
             }
 
             let (fx, fy) = clamp_len(ax, ay, a.max_force);
-            acc.push((fx, fy));
+            acc[ai] = (fx, fy);
         }
 
         // —— 积分 ——
@@ -405,6 +587,13 @@ impl SteerSystem {
             self.stats.moved_agents += 1;
         }
         self.stats.steps += 1;
+        // 缓冲归还
+        self.scratch_snap = snap;
+        self.scratch_acc = acc;
+        self.scratch_ang = new_angles;
+        self.scratch_cell_start = cell_start;
+        self.scratch_cell_end = cell_end;
+        self.scratch_cell_items = cell_items;
         n as i32
     }
 
@@ -453,7 +642,7 @@ impl SteerSystem {
     pub fn stats_json(&self) -> String {
         let s = &self.stats;
         format!(
-            "{{\"agents\":{},\"capacity\":{},\"add\":{},\"removed\":{},\"steps\":{},\"movedAgents\":{},\"lookups\":{},\"avoidHits\":{},\"wanders\":{},\"clears\":{},\"att\":{{\"seek\":1,\"flee\":2,\"arrive\":4,\"wander\":8,\"separation\":16,\"alignment\":32,\"cohesion\":64,\"avoid\":128}},\"js\":{{\"steps\":{}}}}}",
+            "{{\"agents\":{},\"capacity\":{},\"add\":{},\"removed\":{},\"steps\":{},\"movedAgents\":{},\"lookups\":{},\"avoidHits\":{},\"wanders\":{},\"clears\":{},\"gridSteps\":{},\"att\":{{\"seek\":1,\"flee\":2,\"arrive\":4,\"wander\":8,\"separation\":16,\"alignment\":32,\"cohesion\":64,\"avoid\":128}},\"js\":{{\"steps\":{}}}}}",
             self.agents.len(),
             MAX_STEER_AGENTS,
             s.add,
@@ -464,6 +653,7 @@ impl SteerSystem {
             s.avoid_hits,
             s.wanders,
             s.clears,
+            s.grid_steps,
             s.steps
         )
     }
@@ -747,4 +937,59 @@ mod tests {
         let st = s.stats_json();
         assert!(st.contains("\"capacity\":512") && st.contains("\"agents\":1") && st.contains("\"seek\":1") && st.contains("\"avoid\":128"));
     }
+
+    #[test]
+    fn grid_broadphase_matches_brute_force_within_roundoff() {
+        // v1.6.1：128 只群集智能体 → 网格宽相位路径；把 grid_min 调到极大 → 强制暴力扫描。
+        // 两条路径的邻居集合 / lookups / wander 统计必须完全一致；位置速度仅允许浮点累加顺序造成的末位误差；
+        // 网格路径自身必须完全确定（同种子两次构建逐位一致）。
+        let build = |grid_min: usize| -> SteerSystem {
+            let mut s = SteerSystem::new();
+            s.seed(20261223.0);
+            s.grid_min = grid_min;
+            for i in 0..128 {
+                let gx = (i % 16) as f64 * 160.0 + (i % 3) as f64 * 9.0;
+                let gy = (i / 16) as f64 * 160.0 + (i % 4) as f64 * 7.0;
+                let a = s.add(gx, gy, (i as f64 * 0.13).sin() * 20.0, (i as f64 * 0.21).cos() * 20.0, 90.0, 60.0, ((i / 2) % 2) as i32);
+                assert!(a > 0);
+                s.set_flags(a, ATT_SEPARATION | ATT_ALIGNMENT | ATT_COHESION | ATT_WANDER | ATT_SEEK);
+                s.set_target(a, 300.0 + (i as f64) * 3.0, 240.0 - (i as f64) * 2.0);
+                s.set_params(a, 150.0 + (i % 5) as f64 * 10.0, 60.0, 40.0);
+            }
+            s
+        };
+        let mut qa = free_world();
+        let mut qb = free_world();
+        let mut qc = free_world();
+        let mut a = build(0); // 网格
+        let mut b = build(usize::MAX); // 强制暴力
+        let mut c = build(0); // 网格（确定性对照）
+        for _ in 0..25 {
+            assert_eq!(a.step(&mut qa, 1.0 / 60.0), 128);
+            assert_eq!(b.step(&mut qb, 1.0 / 60.0), 128);
+            assert_eq!(c.step(&mut qc, 1.0 / 60.0), 128);
+        }
+        assert!(a.stats.grid_steps == 25 && b.stats.grid_steps == 0);
+        assert_eq!(a.stats.lookups, b.stats.lookups, "lookups 必须一致");
+        assert_eq!(a.stats.wanders, b.stats.wanders);
+        assert!(a.dump_json() == c.dump_json(), "网格路径必须逐位确定");
+        for (x, y) in a.agents.iter().zip(b.agents.iter()) {
+            assert!((x.x - y.x).abs() < 1e-7 && (x.y - y.y).abs() < 1e-7, "pos {} vs {}", x.x, y.x);
+            assert!((x.vx - y.vx).abs() < 1e-7 && (x.vy - y.vy).abs() < 1e-7);
+        }
+        assert!(a.stats.lookups > 0);
+    }
+
+    #[test]
+    fn small_pool_stays_on_brute_force_path() {
+        let mut s = SteerSystem::new();
+        let mut q = free_world();
+        for i in 0..10 {
+            let a = s.add(i as f64 * 30.0, 0.0, 0.0, 0.0, 80.0, 50.0, 0);
+            s.set_flags(a, ATT_SEPARATION | ATT_COHESION);
+        }
+        s.step(&mut q, 1.0 / 60.0);
+        assert_eq!(s.stats.grid_steps, 0);
+    }
 }
+

@@ -3,7 +3,7 @@ package com.lambvespers.game;
 import android.webkit.JavascriptInterface;
 
 /**
- * LVEngine Rust 原生内核的 JS 桥（v1.5.0）
+ * LVEngine Rust 原生内核的 JS 桥（v1.6.1）
  *
  * 链路：WebView JS（window.LVNative） → 本类 @JavascriptInterface 方法 → JNI（liblvengine.so，Rust 实现）
  *
@@ -26,6 +26,9 @@ import android.webkit.JavascriptInterface;
  *   physOverlap 最深穿透查询，physStats 统计
  * · A* 寻路（v1.5.0，Rust nav.rs）：navFindPath 网格 A*（8 邻域禁切角 · 最优代价）+ LOS 拉直（返回 JSON 路点），
  *   navPathStats 寻路统计
+ * · 程序化噪声 / 转向群集 / 有限状态机（v1.6.0，Rust noise.rs / steer.rs / fsm.rs）：noise* 7 个 + steer* 16 个 + fsm* 17 个 @JavascriptInterface
+ * · 性能快路径（v1.6.1，零 JSON）：tickFast（打包位标志：bit30 成功 · bit0 resized · bit1 skipped · bit2 active · bits4..19 steps）+ tickField(i) 取数值；
+ *   camStepFast(dt,tx,ty) + camField(i)（8 个字段：x/y/ox/oy/trauma/punch/zoom/steps）；inputDownIdx / inputPressedIdx / inputReleasedIdx（按 inputStats().actions 下标查询）
  * · liblvengine.so 加载失败（缺对应 ABI 等）时 ok() 返回 false，页面自动改用内嵌的 lvengine.wasm（同一份 Rust 内核）继续运行（引擎内核没有 JS 实现）
  */
 public final class LVNativeBridge {
@@ -97,6 +100,24 @@ public final class LVNativeBridge {
     @JavascriptInterface
     public String tick(double nowMs, int fpsCap, double prevU, double prevR, double prevP) {
         return LOADED ? nativeTick(nowMs, fpsCap, prevU, prevR, prevP) : "";
+    }
+
+    // ---------------------------------------------------------------- v1.6.1 性能快路径（零 JSON 每帧通道）
+    private final double[] tickOut = new double[5];
+    private final double[] camOut = new double[8];
+
+    /**
+     * v1.6.1 每帧 tick 的零 JSON 快路径：返回打包 i32（bit0 resized / bit1 skipped / bit2 active / bits4..19 steps），
+     * 其余数值写入预分配 double[5] 后由 tickField(i) 读取（0 dt / 1 rawDt / 2 rawMs / 3 fps / 4 drs）。
+     */
+    @JavascriptInterface
+    public int tickFast(double nowMs, int fpsCap, double prevU, double prevR, double prevP) {
+        return LOADED ? nativeTickFast(nowMs, fpsCap, prevU, prevR, prevP, tickOut) : 0;
+    }
+
+    @JavascriptInterface
+    public double tickField(int i) {
+        return (LOADED && i >= 0 && i < tickOut.length) ? tickOut[i] : 0.0;
     }
 
     @JavascriptInterface
@@ -306,6 +327,20 @@ public final class LVNativeBridge {
         return LOADED ? nativeCamStep(dt, tx, ty) : "{}";
     }
 
+    /**
+     * v1.6.1 摄像机步进的零 JSON 快路径：返回 1 成功；数值写入预分配 double[8]
+     * （0 x / 1 y / 2 ox / 3 oy / 4 trauma / 5 punch / 6 zoom / 7 steps），由 camField(i) 读取。
+     */
+    @JavascriptInterface
+    public int camStepFast(double dt, double tx, double ty) {
+        return LOADED ? nativeCamStepFast(dt, tx, ty, camOut) : 0;
+    }
+
+    @JavascriptInterface
+    public double camField(int i) {
+        return (LOADED && i >= 0 && i < camOut.length) ? camOut[i] : 0.0;
+    }
+
     @JavascriptInterface
     public String camStats() {
         return LOADED ? nativeCamStats() : "{}";
@@ -362,6 +397,22 @@ public final class LVNativeBridge {
     @JavascriptInterface
     public int inputReleased(String action) {
         return LOADED ? nativeInputReleased(action == null ? "" : action) : 0;
+    }
+
+    /** v1.6.1 输入查询的零字符串快路径：按下标（= 动作登记顺序）直接查询 */
+    @JavascriptInterface
+    public int inputDownIdx(int idx) {
+        return LOADED ? nativeInputDownIdx(idx) : 0;
+    }
+
+    @JavascriptInterface
+    public int inputPressedIdx(int idx) {
+        return LOADED ? nativeInputPressedIdx(idx) : 0;
+    }
+
+    @JavascriptInterface
+    public int inputReleasedIdx(int idx) {
+        return LOADED ? nativeInputReleasedIdx(idx) : 0;
     }
 
     @JavascriptInterface
@@ -712,6 +763,13 @@ public final class LVNativeBridge {
     private static native int nativeDrsReset();
 
     private static native String nativeTick(double nowMs, int fpsCap, double prevU, double prevR, double prevP);
+    private static native int nativeTickFast(double nowMs, int fpsCap, double prevU, double prevR, double prevP, double[] out);
+    private static native double nativeTickField(int i);
+    private static native int nativeCamStepFast(double dt, double tx, double ty, double[] out);
+    private static native double nativeCamField(int i);
+    private static native int nativeInputDownIdx(int idx);
+    private static native int nativeInputPressedIdx(int idx);
+    private static native int nativeInputReleasedIdx(int idx);
 
     private static native String nativeDrsStats();
 

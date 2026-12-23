@@ -4,13 +4,16 @@
 
 use crate::engine::Engine;
 use crate::VERSION;
-use jni::objects::JClass;
+use jni::objects::{JClass, JDoubleArray};
 use jni::JNIEnv;
 use jni::sys::{jdouble, jint, jstring};
 use std::ptr;
 use std::sync::Mutex;
 
 static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
+/// v1.6.1 零 JSON 快路径出参缓冲
+static TICKF: Mutex<[f64; 5]> = Mutex::new([0.0; 5]);
+static CAMF: Mutex<[f64; 8]> = Mutex::new([0.0; 8]);
 
 fn with_engine<R>(default: R, f: impl FnOnce(&mut Engine) -> R) -> R {
     match ENGINE.lock() {
@@ -1275,4 +1278,120 @@ pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeFsmStats<'
 ) -> jstring {
     let s = with_engine(String::from("{}"), |e| e.fsm_stats_json());
     to_jstring(&mut env, s)
+}
+
+// ---------------------------------------------------------------------------------------------
+// v1.6.1 性能快路径：nativeTickFast / nativeCamStepFast / nativeInput*Idx
+// ---------------------------------------------------------------------------------------------
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeTickFast<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    now_ms: jdouble,
+    fps_cap: jint,
+    prev_u: jdouble,
+    prev_r: jdouble,
+    prev_p: jdouble,
+    out: JDoubleArray<'local>,
+) -> jint {
+    let (packed, vals) = with_engine((0i32, [0.0f64; 5]), |e| {
+        let o = e.tick(now_ms, fps_cap, prev_u, prev_r, prev_p);
+        let mut packed: i32 = (o.steps.clamp(0, 0xFFFF)) << 4;
+        if o.resized {
+            packed |= 1;
+        }
+        if o.skipped {
+            packed |= 2;
+        }
+        if o.active {
+            packed |= 4;
+        }
+        packed |= 0x4000_0000; // 成功标记位（引擎锁失败时默认返回 0）
+        let vals = [o.dt, o.raw_dt, o.raw_ms, o.fps, o.drs];
+        if let Ok(mut t) = TICKF.lock() {
+            t.copy_from_slice(&vals);
+        }
+        (packed, vals)
+    });
+    let _ = env.set_double_array_region(&out, 0, &vals);
+    packed
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeTickField<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    i: jint,
+) -> jdouble {
+    match TICKF.lock() {
+        Ok(t) => {
+            let i = i as usize;
+            if i < 5 { t[i] } else { 0.0 }
+        }
+        Err(_) => 0.0,
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeCamStepFast<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    dt: jdouble,
+    tx: jdouble,
+    ty: jdouble,
+    out: JDoubleArray<'local>,
+) -> jint {
+    let (ok, vals) = with_engine((0i32, [0.0f64; 8]), |e| {
+        let (st, steps) = e.cam_step_raw(dt, tx, ty);
+        let vals = [st.x, st.y, st.ox, st.oy, st.trauma, st.punch, st.zoom, steps as f64];
+        if let Ok(mut c) = CAMF.lock() {
+            c.copy_from_slice(&vals);
+        }
+        (1i32, vals)
+    });
+    let _ = env.set_double_array_region(&out, 0, &vals);
+    ok
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeCamField<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    i: jint,
+) -> jdouble {
+    match CAMF.lock() {
+        Ok(c) => {
+            let i = i as usize;
+            if i < 8 { c[i] } else { 0.0 }
+        }
+        Err(_) => 0.0,
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeInputDownIdx<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    idx: jint,
+) -> jint {
+    with_engine(0, |e| if e.input_down_idx(idx) { 1 } else { 0 })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeInputPressedIdx<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    idx: jint,
+) -> jint {
+    with_engine(0, |e| if e.input_pressed_idx(idx) { 1 } else { 0 })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeInputReleasedIdx<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    idx: jint,
+) -> jint {
+    with_engine(0, |e| if e.input_released_idx(idx) { 1 } else { 0 })
 }

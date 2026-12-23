@@ -26,6 +26,10 @@ use std::sync::Mutex;
 
 static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
 static OUT: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+/// v1.6.1 零 JSON 快路径的数值出参缓冲：[dt, rawDt, rawMs, fps, drs]
+static TICKF: Mutex<[f64; 5]> = Mutex::new([0.0; 5]);
+/// [x, y, ox, oy, trauma, punch, zoom, steps]
+static CAMF: Mutex<[f64; 8]> = Mutex::new([0.0; 8]);
 
 fn with_engine<R>(default: R, f: impl FnOnce(&mut Engine) -> R) -> R {
     match ENGINE.lock() {
@@ -38,11 +42,15 @@ fn with_engine<R>(default: R, f: impl FnOnce(&mut Engine) -> R) -> R {
 }
 
 fn set_out(s: String) -> i32 {
-    let b = s.into_bytes();
+    // v1.6.1：复用 OUT 缓冲容量（clear + extend_from_slice），避免每帧换新 Vec
+    let mut b = s.into_bytes();
     let len = b.len() as i32;
     if let Ok(mut o) = OUT.lock() {
-        *o = b;
+        o.clear();
+        o.extend_from_slice(&b);
     }
+    b = Vec::new();
+    let _ = b;
     len
 }
 
@@ -880,4 +888,94 @@ pub extern "C" fn lv_fsm_dump() -> i32 {
 pub extern "C" fn lv_fsm_stats() -> i32 {
     let s = with_engine(String::from("{}"), |en| en.fsm_stats_json());
     set_out(s)
+}
+
+// ---------------------------------------------------------------------------------------------
+// v1.6.1 性能快路径（零 JSON 每帧通道）：
+//   lv_tick_fast(now, cap, u, r, p) -> i32 打包：bit0 resized / bit1 skipped / bit2 active / bits4..19 steps
+//   lv_tick_field(i) -> f64   (0 dt / 1 rawDt / 2 rawMs / 3 fps / 4 drs)
+//   lv_cam_step_fast(dt, tx, ty) -> i32 (1 成功 / 0 引擎不可用)
+//   lv_cam_field(i) -> f64    (0 x / 1 y / 2 ox / 3 oy / 4 trauma / 5 punch / 6 zoom / 7 steps)
+//   lv_input_down_idx / lv_input_pressed_idx / lv_input_released_idx(idx) -> i32 0/1
+// ---------------------------------------------------------------------------------------------
+
+#[no_mangle]
+pub extern "C" fn lv_tick_fast(now: f64, cap: f64, u: f64, r: f64, p: f64) -> i32 {
+    with_engine(0, |en| {
+        let o = en.tick(now, cap as i32, u, r, p);
+        if let Ok(mut t) = TICKF.lock() {
+            t[0] = o.dt;
+            t[1] = o.raw_dt;
+            t[2] = o.raw_ms;
+            t[3] = o.fps;
+            t[4] = o.drs;
+        }
+        let mut packed: i32 = (o.steps.clamp(0, 0xFFFF)) << 4;
+        if o.resized {
+            packed |= 1;
+        }
+        if o.skipped {
+            packed |= 2;
+        }
+        if o.active {
+            packed |= 4;
+        }
+        packed |= 0x4000_0000; // 成功标记位（引擎锁失败时默认返回 0，宿主据此判定异常）
+        packed
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn lv_tick_field(i: i32) -> f64 {
+    match TICKF.lock() {
+        Ok(t) => {
+            let i = i as usize;
+            if i < 5 { t[i] } else { 0.0 }
+        }
+        Err(_) => 0.0,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn lv_cam_step_fast(dt: f64, tx: f64, ty: f64) -> i32 {
+    with_engine(0, |en| {
+        let (st, steps) = en.cam_step_raw(dt, tx, ty);
+        if let Ok(mut c) = CAMF.lock() {
+            c[0] = st.x;
+            c[1] = st.y;
+            c[2] = st.ox;
+            c[3] = st.oy;
+            c[4] = st.trauma;
+            c[5] = st.punch;
+            c[6] = st.zoom;
+            c[7] = steps as f64;
+        }
+        1
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn lv_cam_field(i: i32) -> f64 {
+    match CAMF.lock() {
+        Ok(c) => {
+            let i = i as usize;
+            if i < 8 { c[i] } else { 0.0 }
+        }
+        Err(_) => 0.0,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn lv_input_down_idx(idx: i32) -> i32 {
+    with_engine(0, |en| if en.input_down_idx(idx) { 1 } else { 0 })
+}
+
+#[no_mangle]
+pub extern "C" fn lv_input_pressed_idx(idx: i32) -> i32 {
+    with_engine(0, |en| if en.input_pressed_idx(idx) { 1 } else { 0 })
+}
+
+#[no_mangle]
+pub extern "C" fn lv_input_released_idx(idx: i32) -> i32 {
+    with_engine(0, |en| if en.input_released_idx(idx) { 1 } else { 0 })
 }

@@ -367,6 +367,13 @@ impl Engine {
         self.camera.state_json()
     }
 
+    /// v1.6.1 快路径：每帧步进并直接返回状态结构 + 步数（不生成 JSON）
+    pub fn cam_step_raw(&mut self, dt: f64, tx: f64, ty: f64) -> (crate::camera::CamState, u64) {
+        let rng = &mut self.rng;
+        self.camera.step(dt, tx, ty, rng);
+        (self.camera.state(), self.camera.steps)
+    }
+
     pub fn cam_stats_json(&self) -> String {
         self.camera.stats_json()
     }
@@ -414,6 +421,16 @@ impl Engine {
     }
     pub fn input_released(&self, action: &str) -> bool {
         self.input.released(action)
+    }
+    /// v1.6.1 快路径：按下标查询（下标 = input_stats().actions 数组顺序）
+    pub fn input_down_idx(&self, ai: i32) -> bool {
+        self.input.down_idx(ai)
+    }
+    pub fn input_pressed_idx(&self, ai: i32) -> bool {
+        self.input.pressed_idx(ai)
+    }
+    pub fn input_released_idx(&self, ai: i32) -> bool {
+        self.input.released_idx(ai)
     }
     /// 摇杆整形：输入屏幕坐标 (x 右, y 下)，返回 (x, y, len)（游戏坐标，y 上）
     pub fn input_stick(&mut self, x: f64, y: f64, dz: f64, curve: f64) -> (f64, f64, f64) {
