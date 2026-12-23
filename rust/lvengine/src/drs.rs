@@ -2,7 +2,7 @@
 //! 三判据（单帧工时 / 帧间隔 / 掉帧计数）按 30 帧窗口聚合（v1.3.4 起：窗口累计到 420ms 且 ≥8 帧也提前结算，
 //! 低帧率时不必苦等 30 帧——20fps 下旧逻辑一窗要 1.5s，掉到 0.55 要 9 秒以上）：
 //!   · 慢：work > 预算×0.92 或 interval > 预算×1.25 或 掉帧≥3  → 降一档（-0.08；严重卡顿时 -0.14 且冷却缩到 260ms）
-//!   · 快：work < 预算×0.45 且 interval < 预算×1.05 连续 2 窗 → 升一档（+0.04）
+//!   · 快：work < 预算×0.45 且 interval < 预算×1.05 连续 2 窗 → 升一档（+0.04）；v1.6.4 起仅在本会话未降过档时允许（降档后锁定，避免反复重建画布）
 //! 带预热、升降冷却、降档冷却回退（连续降档时升级所需窗口翻倍，最多 480 帧）。
 //! 与 src/engine.js 的 LVEngine.drs 状态机保持一致。
 
@@ -31,6 +31,10 @@ pub struct Drs {
     pub window_ms: f64,
     /// 窗口最少帧数（提前结算的下限，避免 1~2 帧抖动就触发降档）
     pub window_min_n: u32,
+    /// 降档后锁定（v1.6.4）：一旦发生过降档，本次会话不再自动升档。
+    /// 升档会触发 resizeView → 画布重建 + 背景/静态层/后期层整屏重烘；在临界设备上「升一档→超时→再降档」
+    /// 会让画面周期性卡顿。改为只降不升，显式 drs.reset()（改画质/帧率/关开 DRS）才解锁。
+    pub hold_after_drop: bool,
     /// 严重卡顿判据：帧间隔 > 预算×severe_interval 或 工时 > 预算×severe_work → 大步降档 + 短冷却 ——v1.3.4
     pub severe_interval: f64,
     pub severe_work: f64,
@@ -85,6 +89,7 @@ impl Drs {
             up_streak_max: 480,
             window_ms: 420.0,
             window_min_n: 8,
+            hold_after_drop: false,
             severe_interval: 1.9,
             severe_work: 1.5,
             down_step_severe: 0.14,
@@ -130,6 +135,7 @@ impl Drs {
         self.need_streak = self.up_streak;
         self.last_drop_at = 0.0;
         self.warmup_left = self.warmup;
+        self.hold_after_drop = false;
         (was - 1.0).abs() > 1e-9
     }
 
@@ -195,10 +201,11 @@ impl Drs {
             self.scale = f64::max(self.min, ((self.scale - step) * 100.0).round() / 100.0);
             self.cool_until = now + if severe { self.cooldown_down_severe } else { self.cooldown_down };
             self.downs += 1;
+            self.hold_after_drop = true;
             self.fast_streak = 0;
             self.last_reason = format!("slow {:.1}ms / 间隔 {:.1}ms / 掉帧 {}{}", work, interval, miss, if severe { " / 严重" } else { "" });
             changed = true;
-        } else if fast && self.fast_streak >= self.need_streak && self.scale < self.max - 1e-6 && now >= self.cool_until {
+        } else if fast && !self.hold_after_drop && self.fast_streak >= self.need_streak && self.scale < self.max - 1e-6 && now >= self.cool_until {
             self.scale = f64::min(self.max, ((self.scale + self.up_step) * 100.0).round() / 100.0);
             self.cool_until = now + self.cooldown_up;
             self.ups += 1;
@@ -313,6 +320,33 @@ mod tests {
         assert!(changed, "两窗快帧应升档");
         assert!((d.scale - 0.88).abs() < 1e-9);
         assert_eq!(d.ups, 1);
+    }
+
+    #[test]
+    fn no_upscale_after_drop_until_reset() {
+        // v1.6.4：降档后保持单向收敛 —— 即使之后帧率恢复也不自动升档（避免反复 resize 重烘）；显式 reset 后解锁
+        let mut d = Drs::new();
+        let mut now = 0.0;
+        warm(&mut d, &mut now);
+        // 制造一次降档
+        for _ in 0..30 {
+            now += 16.7;
+            d.feed(now, 20.0, 16.7, 0, true);
+        }
+        assert_eq!(d.downs, 1);
+        let low = d.scale;
+        assert!(d.hold_after_drop);
+        // 之后长时间快帧（越过所有冷却与退避）也不应升档
+        for _ in 0..400 {
+            now += 16.7;
+            d.feed(now, 2.0, 16.7, 0, true);
+        }
+        assert!((d.scale - low).abs() < 1e-9, "降档后不应自动升档：{} → {}", low, d.scale);
+        assert_eq!(d.ups, 0);
+        // 显式 reset 回到 1× 并解锁
+        assert!(d.reset());
+        assert!(!d.hold_after_drop);
+        assert!((d.scale - 1.0).abs() < 1e-9);
     }
 
     #[test]

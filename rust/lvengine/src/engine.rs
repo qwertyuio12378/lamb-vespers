@@ -160,8 +160,10 @@ impl Engine {
         self.running = r;
     }
 
-    /// 场景切换（对应 JS scenes.set）：同步 gameplay/playing 上下文并 drs.reset()；
-    /// 返回 true 表示重置前缩放不是 1，调用方需要 resizeView。
+    /// 场景切换（对应 JS scenes.set）：同步 gameplay/playing 上下文。
+    /// v1.6.4：不再 drs.reset() —— 保留已学到的分辨率系数，避免每次暂停/进出室内/切章节都重建画布并重新降档；
+    /// 非 gameplay 场景 DRS 本来就不生效（feed 的 active=false 只清窗口不清系数），显式改画质/帧率时才 reset。
+    /// 返回 false（系数未变，无需因本调用 resizeView；JS 侧按 scenes.scale() 生效值自行比较）。
     pub fn set_scene(&mut self, id: i32, playing: bool) -> bool {
         let sc = SceneId::from_i32(id);
         if sc == self.scene && playing == self.playing {
@@ -169,7 +171,7 @@ impl Engine {
         }
         self.scene = sc;
         self.playing = playing;
-        self.drs.reset()
+        false
     }
 
     /// 对应 JS drs.setEnabled：返回 true 表示状态发生了变化（调用方负责 reset/refreshInfoDom/resizeView）。
@@ -1267,25 +1269,34 @@ mod tests {
         // v1.3.4：时间窗提前结算 + 严重卡顿大步降档 → 60 帧慢帧会降多档；记下当前降档次数
         let downs_before = e.drs.downs;
         assert!(downs_before >= 1);
-        // 换成 non-gameplay 场景 → 重置回 1.0 且慢帧不再触发降档
+        // 换成 non-gameplay 场景 → v1.6.4 保留已降档系数（不重建画布），且慢帧不再触发降档
+        let learned = e.drs.scale;
+        assert!(learned < 1.0);
         e.set_scene(7, false); // boat
-        assert_eq!(e.drs.scale, 1.0);
+        assert_eq!(e.drs.scale, learned, "切场景保留已学到的 DRS 系数");
         for _ in 0..120 {
             now += 33.3;
             e.tick(now, 0, 15.0, 20.0, 8.0);
         }
-        assert_eq!(e.drs.scale, 1.0, "非 gameplay 场景 DRS 不生效");
+        assert_eq!(e.drs.scale, learned, "非 gameplay 场景 DRS 不生效且不改系数");
         assert_eq!(e.drs.downs, downs_before, "离开场景后不再累计降档");
     }
 
     #[test]
-    fn scene_switch_resets_drs_and_reports_resize() {
+    fn scene_switch_preserves_drs_scale() {
+        // v1.6.4：切场景不重置 DRS 系数（防止暂停/切章/进出室内时画布重建 + 整屏重烘造成周期性卡顿）
         let mut e = Engine::new();
         e.set_scene(2, true);
         e.drs.scale = 0.7;
-        assert!(e.set_scene(1, false), "离开时还原 ×1.0 → 需要 resize");
-        assert_eq!(e.drs.scale, 1.0);
+        e.drs.hold_after_drop = true;
+        assert!(!e.set_scene(1, false), "保留系数 → 不因本调用要求 resize");
+        assert!((e.drs.scale - 0.7).abs() < 1e-9);
+        assert!(e.drs.hold_after_drop);
         assert!(!e.set_scene(1, false), "同场景重复设置不触发");
+        // 显式 drs_reset 才回到 1× 并解锁升档
+        assert!(e.drs_reset());
+        assert!((e.drs.scale - 1.0).abs() < 1e-9);
+        assert!(!e.drs.hold_after_drop);
     }
 
     #[test]
