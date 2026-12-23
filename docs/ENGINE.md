@@ -1,4 +1,4 @@
-# LVEngine v1.6.4 —— 商用引擎技术文档
+# LVEngine v1.6.5 —— 商用引擎技术文档
 
 > LVEngine 是《血羔晚祷 · LAMB VESPERS》背后的**自研 2D 游戏引擎**。内核用 Rust 编写（零 unsafe 依赖、std only，Android 侧仅加 `jni` crate），经两条桥同时服务两种运行载体：
 > - **Web / WebView**：`wasm32-unknown-unknown` → `lvengine.wasm`（内嵌进 `index.html`，base64 单文件零外部请求）
@@ -44,8 +44,9 @@
 | `query` | 1.3.8 | 碰撞查询（Rust 均匀网格宽相位 + 精确线段通道 `clear` / 射线 `ray`） |
 | `nav` | **1.5.0** | 导航流场（网格烘焙 / 8 邻域 BFS / 有界搜索 / 3 步前瞻方向）+ **A* 网格寻路**（`findPath / pathStats`） |
 | `camera` | **1.4.0** | 2D 摄像机（指数跟随 / 边界钳制 / trauma 震屏 / 冲击缩放） |
-| `input` | **1.6.4** | **移动端 2D 光栅减负 + DRS 稳定：触屏 `baseDpr` 1.5→1.0（画布像素 -56%）；`textWidth` 缓存；关闭门体 2× 精灵缓存；门槛/岗亭/栈桥并入基地静态层；背景缓存 `alpha:false`；小地图节流 0.12s；Rust `hold_after_drop` 降档后单向锁定 + `set_scene` 保留已学系数（不重建画布）；单测 131；wasm 205173 B；JNI 129 不变；`tests_v164` 全套通过** |
+| `input` | **1.6.5** | **2D 渲染操作数削减 80%：通用精灵缓存（`_sprCache` ≤140 / `bakeSprite` / `drawSpr`）覆盖玩家/掉落物/NPC/设施/车辆/船/羊/角楼/改装台/机炮；标准画质不再逐帧叠整屏胶片后期层（仅撤离或 `fxLevel≥2`）；小地图节流 0.18s；Rust 1.6.5（version_code 10605），单测 131、wasm 205173 B、JNI 129 不变；`tests_v165` 全套通过** |
 | **1.6.3** | 输入映射（动作-键位独占绑定 / 按下-松开边沿 / 摇杆死区与曲线整形）；v1.6.3 打包副本：`tickPack` 随帧下发 32 位 down/pressed/released 位掩码快照（`_snap`），`inputStickPack` 单次过桥整形 |
+| 1.6.5 | 2D 渲染操作数削减 80%：通用精灵缓存（玩家/掉落物/NPC/设施/车/船/羊/角楼/改装台/机炮）、标准画质跳过整屏胶片后期合成、小地图 0.18s；canvas ops 基地 2400→486 / 第一幕 1800→350；CPU×8 55.2/59.0/59.2fps；wasm 205173 B、单测 131、自检 40 |
 | `anim` | **1.5.0** | 补间动画（512 容量 Tween 池 / 14 种缓动 / delay / yoyo / loop / 分组取消） |
 | `physics` | **1.5.0** | 运动学圆体碰撞求解（≤7px 子步 / 2 遍顺序推出 / 边界钳制 / 最深穿透探测） |
 | `noise` | **1.6.0** | 程序化噪声（Rust `noise.rs`）：value / Perlin / fBm / ridged / billow / Worley |
@@ -57,14 +58,14 @@
 > **v1.6.2** 为纯性能版本：Rust 内核仅升版本号（`1.6.2` / `10602`），导出与 API 不变；优化集中在 JS/渲染层（layer 增量平移、小地图节流前置/尺寸缓存/合图总览、drawEnemy 去分配）。
 > **v1.6.3** 为性能优化第三轮（针对 APK JNI 跨桥）：Rust 内核新增 `tick_pack`（12 字段含输入位掩码）/ `cam_step_pack`（8 字段）与 `input::action_masks()`，wasm 与 JNI 各 +3 导出（JNI 126→**129**）；JS `PACK_FAST` 在 `jni`（或 `__lvPack=true`）启用，每帧内核调用基地 20→**2.0**、第一幕 21.6→**3.0~4.1**；默认帧率 60（旧档默认不限迁移 60，手选不限保留）；流畅画质跳过整屏后期层。
 
-> **v1.6.4** 为移动端 2D 渲染性能与 DRS 稳定版（不新增导出）：触屏基准像素倍率 `baseDpr` 1.5→**1.0**；`textWidth` 缓存；关闭门体 2× 精灵缓存；基地静态层并入东/南门外门槛/岗亭/栈桥；背景缓存 `alpha:false`；小地图节流 0.12s；Rust `drs.hold_after_drop` 降档后单向锁定，`set_scene` 保留已学系数（不重置 DRS、不重建画布），`scenes.scale()` 仅 gameplay 乘 DRS；单测 131；wasm 205173 B。
+> **v1.6.5** 为 2D 渲染操作数削减版：通用精灵缓存（1.25×–2× 离屏烘焙 + drawImage）把基地移动 2400→486 ops/帧、第一幕 1800→350 ops/帧（-80%）；标准画质不再整屏合成胶片后期层；小地图节流 0.18s。> **v1.6.4** 为移动端 2D 渲染性能与 DRS 稳定版（不新增导出）：触屏基准像素倍率 `baseDpr` 1.5→**1.0**；`textWidth` 缓存；关闭门体 2× 精灵缓存；基地静态层并入东/南门外门槛/岗亭/栈桥；背景缓存 `alpha:false`；小地图节流 0.12s；Rust `drs.hold_after_drop` 降档后单向锁定，`set_scene` 保留已学系数（不重置 DRS、不重建画布），`scenes.scale()` 仅 gameplay 乘 DRS；单测 131；wasm 205173 B。
 > `LVEngine.selftest()` 共 **40** 项（Rust 侧 17 项 + 原生内核 1 项 + 引擎子系统 22 项），`LVEngine.info()` 返回完整快照。
 
 ## 3. Rust 内核（`rust/lvengine`）
 
 | 文件 | 职责 | 关键常量 |
 | --- | --- | --- |
-| `lib.rs` | 版本（`VERSION = "1.6.4"`、`version_code() = 10604`）、模块导出 | — |
+| `lib.rs` | 版本（`VERSION = "1.6.5"`、`version_code() = 10605`）、模块导出 | — |
 | `engine.rs` | 每帧状态机 + 子系统聚合 + 全部 JSON 协议（`overlay_json / info_json / selftest_json` 等）；v1.6.3 `tick_pack`（12 字段，跳过帧 `steps=-1` 且不清输入边沿）/ `cam_step_pack`（8 字段）；**v1.6.4** `set_scene` 不再 `drs.reset()`（保留已学降档系数） | — |
 | `time.rs` | 固定步时钟 + 帧率上限截止时刻累加器 | `STEP = 1/60`、`MAX_STEPS 4` |
 | `drs.rs` | 动态分辨率状态机；**v1.6.4** `hold_after_drop` 降档后单向锁定（仅 `reset()` 解锁） | `MIN 0.55 / MAX 1.0`、窗口 30 帧 |
@@ -303,10 +304,11 @@ cd rust/lvengine && cargo test --release            # Rust 单测 131 项
 cd ../.. && bash rust/build_wasm.sh                  # → rust/lvengine.wasm (205173 B)
 ANDROID_HOME=/path/to/android-sdk bash rust/build_android.sh   # → jniLibs/<abi>/liblvengine.so
 python3 build.py                                     # → index.html（内嵌 wasm b64 273564 字符）
-ANDROID_HOME=... VERSION_NAME=1.6.4 VERSION_CODE=21 bash android/tools/build_apk.sh
+ANDROID_HOME=... VERSION_NAME=1.6.5 VERSION_CODE=22 bash android/tools/build_apk.sh
 ```
 
 测试资产（Playwright 真实页面）：
+- `tests_v165/test_perf164.py` / `test_engine163*.py` / `test_pack163.py` / `smoke_v163.py` / `visual_diff_v163.py` —— **v1.6.5 全套**（沿用 v1.6.4 套件并适配版本）：冒烟 40/40 · perf 19/19 · 打包 20/20 · 引擎/子系统/内核回归全过 · 视觉等价 8/8；操作数实测基地移动 2400→**486 ops/帧**、第一幕 1800→**350 ops/帧**；CPU×8 节流 base_move **55.2fps**、ch1_idle **59.0fps**、ch1_move **59.2fps**。
 - `tests_v164/test_perf164.py` —— **v1.6.4 专项（19 项）**：触屏 `baseDpr=1.0`（mid 画布宽 844 / 高清 1.3×=1097 / 流畅 0.62×=523 · 桌面仍 2.0×）；基地静态层门槛/岗亭只随烘焙调用；关闭门体精灵烘焙后矢量调用不随帧增长、开门动画仍走矢量；`textWidth` 二次命中 0 次真实 `measureText`；DRS 慢帧降档 → 快帧单向锁定不升档 → 暂停/恢复保留系数与画布 → 切回基地保留系数不重建 → 显式 `drs.reset()` 回 1.0 且画布恢复 844。
 - `tests_v164/test_engine163.py` / `test_engine163_regress_engine.py` / `test_engine163_regress_subsystems.py` / `test_engine163_layer.py` / `smoke_v163.py` / `visual_diff_v163.py` —— v1.6.4 全套（沿用 v1.6.3 套件并适配新语义：离开章节保留 DRS 系数、显式 reset 复位）：专项、内核回归、子系统回归、图层回归、冒烟 40/40 与视觉等价（东门外静态层 vs 矢量 mean_abs 0.207 · 港区 0.0 · 门精灵 vs 矢量 0.037 · 打包 vs 默认 <0.19 · 流畅画质 12.75）。
 - `tests_v163/test_pack163.py` —— **v1.6.3 专项（20 项）**：默认/强制打包开关；`info().fastPath.pack`；selftest 40 项；`stick` 单次 `lv_input_stick_pack` 且输出 {0.8,0.6,1.0}；`endFrame` 0 调用；基地静止/移动 2.0/2.1 次、第一幕 3.0/4.1 次；无逐动作 down/pressed/released；移动坐标与旧快路径一致；30fps 限帧下跨跳过帧按下/松开边沿不丢；默认 60 与旧档 `fps=0` 迁移/手选不限保留/显式 30/45 保留。
@@ -343,6 +345,9 @@ ANDROID_HOME=... VERSION_NAME=1.6.4 VERSION_CODE=21 bash android/tools/build_apk
 | v1.6.4 CPU×8 基地 idle→move | 33.0 → **54.6 fps** | +65% |
 | v1.6.4 CPU×8 第一幕 idle / move | 29.0 / 42.5 → **54.8 / 59.5 fps** | +89% / +40% |
 | v1.6.4 DRS 降档后 | 单向锁定不再升降振荡；暂停/切场景保留系数（0 重建） | 消除周期卡顿 |
+| v1.6.5 每帧 canvas 操作数 | 基地移动 2400 → **486**；第一幕 1800 → **350** | **-80%** |
+| v1.6.5 精灵缓存 | 基地 38 张烘焙 → 2082 次命中（测试场景） | drawImage 替代复杂矢量 |
+| v1.6.5 CPU×8 基地移动 / 第一幕 idle / move | **55.2 / 59.0 / 59.2 fps** | headless CPU×8 · 844×390 触屏 |
 
 ## 8. 版本记录（引擎线）
 
