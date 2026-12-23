@@ -286,6 +286,22 @@ impl InputState {
         false
     }
 
+    /// v1.6.3：一次性打包全部动作的按下 / 按下边沿 / 松开边沿位掩码（动作下标 = 登记顺序，最多 32 个）。
+    /// 供每帧 tickPack 在单次过桥调用里把输入快照交给宿主，替代逐动作 idx 查询。
+    pub fn action_masks(&self) -> (u32, u32, u32) {
+        let mut down = 0u32;
+        let mut pressed = 0u32;
+        let mut released = 0u32;
+        let n = self.actions.len().min(32);
+        for ai in 0..n {
+            let bit = 1u32 << ai;
+            if self.down_idx(ai as i32) { down |= bit; }
+            if self.pressed_idx(ai as i32) { pressed |= bit; }
+            if self.released_idx(ai as i32) { released |= bit; }
+        }
+        (down, pressed, released)
+    }
+
     /// 摇杆向量整形：屏幕坐标 (x, y)（右 / 下为正），死区 dz，曲线 curve。
     /// 输出游戏坐标（x 右、y 上）：幅度 n^curve，n = clamp((mag - dz) / (1 - dz), 0, 1)；死区内输出 0。
     pub fn stick(&mut self, x: f64, y: f64, dz: f64, curve: f64) -> StickVec {

@@ -3,7 +3,7 @@ package com.lambvespers.game;
 import android.webkit.JavascriptInterface;
 
 /**
- * LVEngine Rust 原生内核的 JS 桥（v1.6.2）
+ * LVEngine Rust 原生内核的 JS 桥（v1.6.3）
  *
  * 链路：WebView JS（window.LVNative） → 本类 @JavascriptInterface 方法 → JNI（liblvengine.so，Rust 实现）
  *
@@ -29,6 +29,9 @@ import android.webkit.JavascriptInterface;
  * · 程序化噪声 / 转向群集 / 有限状态机（v1.6.0，Rust noise.rs / steer.rs / fsm.rs）：noise* 7 个 + steer* 16 个 + fsm* 17 个 @JavascriptInterface
  * · 性能快路径（v1.6.1，零 JSON）：tickFast（打包位标志：bit30 成功 · bit0 resized · bit1 skipped · bit2 active · bits4..19 steps）+ tickField(i) 取数值；
  *   camStepFast(dt,tx,ty) + camField(i)（8 个字段：x/y/ox/oy/trauma/punch/zoom/steps）；inputDownIdx / inputPressedIdx / inputReleasedIdx（按 inputStats().actions 下标查询）
+ * · 跨桥打包（v1.6.3）：tickPack(now,fpsCap,pu,pr,pp) 一次返回 12 字段（steps/dt/rawDt/rawMs/fps/drs/resized/active/skipped/downMask/pressedMask/releasedMask，跳过帧不清输入边沿）；
+ *   camStepPack(dt,tx,ty) 一次返回 8 字段（x/y/ox/oy/trauma/punch/zoom/steps）；inputStickPack(x,y,dz,curve) 一次返回 "x,y,len"；
+ *   输入动作按住/按下/松开改由 tickPack 的 32 位位掩码快照下发（动作下标 = inputStats().actions 登记顺序），不再逐动作过桥
  * · liblvengine.so 加载失败（缺对应 ABI 等）时 ok() 返回 false，页面自动改用内嵌的 lvengine.wasm（同一份 Rust 内核）继续运行（引擎内核没有 JS 实现）
  */
 public final class LVNativeBridge {
@@ -118,6 +121,16 @@ public final class LVNativeBridge {
     @JavascriptInterface
     public double tickField(int i) {
         return (LOADED && i >= 0 && i < tickOut.length) ? tickOut[i] : 0.0;
+    }
+
+    /**
+     * v1.6.3 每帧单次过桥打包：tick 结果 + 输入动作按下/边沿位掩码，返回逗号分隔一行
+     * "steps,dt,rawDt,rawMs,fps,drs,resized,active,skipped,downMask,pressedMask,releasedMask"。
+     * 替代 tickFast + 5×tickField + N×inputDownIdx + inputEndFrame 多次过桥（APK 上每帧 20+ 次 → 2 次）。
+     */
+    @JavascriptInterface
+    public String tickPack(double nowMs, int fpsCap, double prevU, double prevR, double prevP) {
+        return LOADED ? nativeTickPack(nowMs, fpsCap, prevU, prevR, prevP) : "";
     }
 
     @JavascriptInterface
@@ -341,6 +354,12 @@ public final class LVNativeBridge {
         return (LOADED && i >= 0 && i < camOut.length) ? camOut[i] : 0.0;
     }
 
+    /** v1.6.3 摄像机单次过桥打包："x,y,ox,oy,trauma,punch,zoom,steps"（替代 camStepFast + 8×camField） */
+    @JavascriptInterface
+    public String camStepPack(double dt, double tx, double ty) {
+        return LOADED ? nativeCamStepPack(dt, tx, ty) : "";
+    }
+
     @JavascriptInterface
     public String camStats() {
         return LOADED ? nativeCamStats() : "{}";
@@ -424,6 +443,12 @@ public final class LVNativeBridge {
     @JavascriptInterface
     public int inputStick(double x, double y, double dz, double curve) {
         return LOADED ? nativeInputStick(x, y, dz, curve) : 0;
+    }
+
+    /** v1.6.3 摇杆单次过桥打包：整形并直接返回 "x,y,len"（替代 inputStick + stickX/Y/Len 4 次过桥） */
+    @JavascriptInterface
+    public String inputStickPack(double x, double y, double dz, double curve) {
+        return LOADED ? nativeInputStickPack(x, y, dz, curve) : "";
     }
 
     @JavascriptInterface
@@ -767,6 +792,9 @@ public final class LVNativeBridge {
     private static native double nativeTickField(int i);
     private static native int nativeCamStepFast(double dt, double tx, double ty, double[] out);
     private static native double nativeCamField(int i);
+    private static native String nativeTickPack(double nowMs, int fpsCap, double prevU, double prevR, double prevP);
+    private static native String nativeCamStepPack(double dt, double tx, double ty);
+    private static native String nativeInputStickPack(double x, double y, double dz, double curve);
     private static native int nativeInputDownIdx(int idx);
     private static native int nativeInputPressedIdx(int idx);
     private static native int nativeInputReleasedIdx(int idx);

@@ -1395,3 +1395,49 @@ pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeInputRelea
 ) -> jint {
     with_engine(0, |e| if e.input_released_idx(idx) { 1 } else { 0 })
 }
+
+// ---------------------------------------------------------------------------------------------
+// v1.6.3 单次过桥打包通道：tickPack / camStepPack / inputStickPack（每次返回一行逗号分隔数值）
+// ---------------------------------------------------------------------------------------------
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeTickPack<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    now_ms: jdouble,
+    fps_cap: jint,
+    prev_u: jdouble,
+    prev_r: jdouble,
+    prev_p: jdouble,
+) -> jstring {
+    let s = with_engine(String::new(), |e| e.tick_pack(now_ms, fps_cap, prev_u, prev_r, prev_p));
+    to_jstring(&mut env, s)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeCamStepPack<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    dt: jdouble,
+    tx: jdouble,
+    ty: jdouble,
+) -> jstring {
+    let s = with_engine(String::new(), |e| e.cam_step_pack(dt, tx, ty));
+    to_jstring(&mut env, s)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeInputStickPack<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    x: jdouble,
+    y: jdouble,
+    dz: jdouble,
+    curve: jdouble,
+) -> jstring {
+    let s = with_engine(String::new(), |e| {
+        let (sx, sy, len) = e.input_stick(x, y, dz, curve);
+        format!("{:.6},{:.6},{:.6}", sx, sy, len)
+    });
+    to_jstring(&mut env, s)
+}

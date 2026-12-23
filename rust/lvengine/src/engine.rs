@@ -723,6 +723,47 @@ impl Engine {
         }
     }
 
+    /// v1.6.3：每帧单次过桥打包（tick 结果 + 输入动作快照）。
+    /// 返回逗号分隔：steps,dt,rawDt,rawMs,fps,drs,resized,active,skipped,downMask,pressedMask,releasedMask
+    /// · skipped=1 时 steps=-1，不消费按键边沿（边沿留到下一执行帧，避免 30fps 节流丢按下事件）
+    /// · 非跳过帧在快照后清除 pressed/released 边沿（替代单独的 inputEndFrame 过桥调用）
+    pub fn tick_pack(&mut self, now: f64, fps_cap: i32, pu: f64, pr: f64, pp: f64) -> String {
+        let o = self.tick(now, fps_cap, pu, pr, pp);
+        let (mut d, mut prs, mut rel) = (0u32, 0u32, 0u32);
+        if !o.skipped {
+            let m = self.input.action_masks();
+            d = m.0;
+            prs = m.1;
+            rel = m.2;
+            self.input.end_frame();
+        }
+        format!(
+            "{},{:.9},{:.9},{:.4},{:.3},{:.3},{},{},{},{},{},{}",
+            if o.skipped { -1 } else { o.steps },
+            o.dt,
+            o.raw_dt,
+            o.raw_ms,
+            o.fps,
+            o.drs,
+            if o.resized { 1 } else { 0 },
+            if o.active { 1 } else { 0 },
+            if o.skipped { 1 } else { 0 },
+            d,
+            prs,
+            rel
+        )
+    }
+
+    /// v1.6.3：摄像机单次过桥打包（替代 camStepFast + 8×camField）
+    /// 返回：x,y,ox,oy,trauma,punch,zoom,steps
+    pub fn cam_step_pack(&mut self, dt: f64, tx: f64, ty: f64) -> String {
+        let (st, steps) = self.cam_step_raw(dt, tx, ty);
+        format!(
+            "{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.5},{}",
+            st.x, st.y, st.ox, st.oy, st.trauma, st.punch, st.zoom, steps
+        )
+    }
+
     // ————————————————————————— JSON 序列化（JNI / WASM 共用） —————————————————————————
 
     pub fn tick_json(&mut self, now: f64, fps_cap: i32, pu: f64, pr: f64, pp: f64) -> String {
@@ -1476,6 +1517,79 @@ mod tests {
         assert!(!s1.contains("\"ok\":false"), "{}", s1);
         assert_eq!(s1.matches("\"ok\":true").count(), 17);
         assert!(s1.contains("网格 20×20") && s1.contains("2 个动作 · 2 个绑定键"), "{}", s1);
+    }
+
+    #[test]
+    fn tick_pack_carries_fields_and_input_masks_then_clears_edges() {
+        let mut e = Engine::new();
+        e.set_running(true);
+        e.resync(1000.0);
+        // 两个动作：0=up 绑 KeyW / 1=dash 绑 Space
+        assert_eq!(e.input_bind("up", "KeyW", false), 1);
+        assert_eq!(e.input_bind("dash", "Space", false), 1);
+        e.input_key_down("KeyW");
+        let s = e.tick_pack(1016.7, 0, 1.0, 2.0, 3.0);
+        let a: Vec<&str> = s.split(',').collect();
+        assert_eq!(a.len(), 12, "{}", s);
+        assert_eq!(a[0], "1");                       // steps
+        assert!(a[1].parse::<f64>().unwrap() > 0.0); // dt
+        assert_eq!(a[6], "0");                       // resized
+        assert_eq!(a[8], "0");                       // skipped
+        let d: u32 = a[9].parse().unwrap();
+        let p: u32 = a[10].parse().unwrap();
+        let r: u32 = a[11].parse().unwrap();
+        assert_eq!(d & 1, 1, "up held");             // up down
+        assert_eq!(p & 1, 1, "up pressed edge");     // up pressed
+        assert_eq!(r, 0);
+        // tick_pack 已消费边沿：第二次快照不再有 pressed，down 仍在
+        let s2 = e.tick_pack(1033.4, 0, 1.0, 2.0, 3.0);
+        let a2: Vec<&str> = s2.split(',').collect();
+        assert_eq!(a2[10].parse::<u32>().unwrap(), 0, "pressed cleared");
+        assert_eq!(a2[9].parse::<u32>().unwrap() & 1, 1, "still down");
+        // 松开后 released 边沿同样随包下发
+        e.input_key_up("KeyW");
+        let s3 = e.tick_pack(1050.0, 0, 1.0, 2.0, 3.0);
+        let a3: Vec<&str> = s3.split(',').collect();
+        assert_eq!(a3[11].parse::<u32>().unwrap() & 1, 1, "released edge");
+        // 30fps 节流跳帧：skipped=1 / steps=-1，且不消费边沿（下一执行帧仍能取到）
+        e.resync(2000.0);
+        e.input_key_down("Space");
+        let p1 = e.tick_pack(2000.0, 30, 1.0, 1.0, 1.0);   // 建立节流网格
+        let _ = p1;
+        e.input_key_down("KeyW");                           // 节流窗口内按下
+        e.input_key_up("KeyW");                             // 产生边沿
+        let mut saw_skip = false;
+        let mut kept_edge = false;
+        for k in 1..10 {
+            let sk = e.tick_pack(2000.0 + k as f64 * 8.0, 30, 1.0, 1.0, 1.0);
+            let ak: Vec<&str> = sk.split(',').collect();
+            if ak[0] == "-1" && ak[8] == "1" {
+                saw_skip = true;
+                continue;
+            }
+            let rel: u32 = ak[11].parse().unwrap();
+            if ak[8] == "0" {
+                kept_edge = true;
+                assert_eq!(rel & 1, 1, "released edge survived skipped frames: {}", sk);
+                break;
+            }
+        }
+        assert!(saw_skip && kept_edge, "expected skipped frame then execution with preserved edge");
+    }
+
+    #[test]
+    fn cam_step_pack_and_stick_pack_format_expected() {
+        let mut e = Engine::new();
+        e.cam_configure(640.0, 480.0, 2000.0, 2000.0);
+        e.cam_snap(1000.0, 1000.0);
+        let s = e.cam_step_pack(0.016, 1020.0, 980.0);
+        let a: Vec<&str> = s.split(',').collect();
+        assert_eq!(a.len(), 8, "{}", s);
+        for v in &a { assert!(v.parse::<f64>().is_ok(), "num {}", v); }
+        assert_eq!(a[7], "1");
+        e.input_stick(0.0, -1.0, 0.0, 0.0); // 直接校验底层
+        let (sx, sy, sl) = e.input_stick(0.0, -1.0, 0.0, 0.0);
+        assert!(sx.abs() < 1e-9 && (sy - 1.0).abs() < 1e-9 && (sl - 1.0).abs() < 1e-9);
     }
 
 }

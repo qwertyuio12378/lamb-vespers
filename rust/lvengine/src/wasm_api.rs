@@ -979,3 +979,31 @@ pub extern "C" fn lv_input_pressed_idx(idx: i32) -> i32 {
 pub extern "C" fn lv_input_released_idx(idx: i32) -> i32 {
     with_engine(0, |en| if en.input_released_idx(idx) { 1 } else { 0 })
 }
+
+// ---------------------------------------------------------------------------------------------
+// v1.6.3 单次过桥打包通道（每帧 tick+输入快照 / 摄像机 / 摇杆各 1 次导出调用，APK 走同款 JNI 打包）：
+//   lv_tick_pack(now, cap, u, r, p) -> 1(OUT 文本) "steps,dt,rawDt,rawMs,fps,drs,resized,active,skipped,downMask,pressedMask,releasedMask"
+//   lv_cam_step_pack(dt, tx, ty) -> 1(OUT 文本) "x,y,ox,oy,trauma,punch,zoom,steps"
+//   lv_input_stick_pack(x, y, dz, curve) -> 1(OUT 文本) "x,y,len"
+// ---------------------------------------------------------------------------------------------
+
+#[no_mangle]
+pub extern "C" fn lv_tick_pack(now: f64, cap: f64, u: f64, r: f64, p: f64) -> i32 {
+    let s = with_engine(String::new(), |en| en.tick_pack(now, cap as i32, u, r, p));
+    if s.is_empty() { 0 } else { set_out(s); 1 }
+}
+
+#[no_mangle]
+pub extern "C" fn lv_cam_step_pack(dt: f64, tx: f64, ty: f64) -> i32 {
+    let s = with_engine(String::new(), |en| en.cam_step_pack(dt, tx, ty));
+    if s.is_empty() { 0 } else { set_out(s); 1 }
+}
+
+#[no_mangle]
+pub extern "C" fn lv_input_stick_pack(x: f64, y: f64, dz: f64, curve: f64) -> i32 {
+    let s = with_engine(String::new(), |en| {
+        let (sx, sy, len) = en.input_stick(x, y, dz, curve);
+        format!("{:.6},{:.6},{:.6}", sx, sy, len)
+    });
+    if s.is_empty() { 0 } else { set_out(s); 1 }
+}

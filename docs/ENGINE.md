@@ -1,4 +1,4 @@
-# LVEngine v1.6.2 —— 商用引擎技术文档
+# LVEngine v1.6.3 —— 商用引擎技术文档
 
 > LVEngine 是《血羔晚祷 · LAMB VESPERS》背后的**自研 2D 游戏引擎**。内核用 Rust 编写（零 unsafe 依赖、std only，Android 侧仅加 `jni` crate），经两条桥同时服务两种运行载体：
 > - **Web / WebView**：`wasm32-unknown-unknown` → `lvengine.wasm`（内嵌进 `index.html`，base64 单文件零外部请求）
@@ -16,12 +16,12 @@
 └───────────────────────────────────────────┬───────────────────────────────────────────────────────────┘
                                             │  window.LVEngine  (src/engine.js · 门面 + 模块注册表 + 双桥适配)
                      ┌──────────────────────┴──────────────────────┐
-                     │            LVNativeBridge.java              │  Android WebView @JavascriptInterface（129 个方法）
+                     │            LVNativeBridge.java              │  Android WebView @JavascriptInterface（133 个方法）
                      └──────────────────────┬──────────────────────┘
               ┌─────────────────────────────┴─────────────────────────────┐
               │   lvengine.wasm（WebView 内嵌）     liblvengine.so（JNI，2 ABI）│
               └─────────────────────────────┬─────────────────────────────┘
-                                            │  同一份 Rust 内核（rust/lvengine，128 项单测）
+                                            │  同一份 Rust 内核（rust/lvengine，130 项单测）
   time / drs / pacing / profiler / scenes / rng / hash / query / nav(流场+A*) / camera / input / anim / physics / noise / steer / fsm / engine 状态机 / JSON 协议
 ```
 
@@ -34,7 +34,7 @@
 | `time` | 1.0 | 引擎时钟 / fps / 帧号 / 帧时间统计（内核计算，JS 只读） |
 | `scenes` | 1.0 | 11 个场景（`attract / chapter / base / road / interior / paused / boat / evac3d / dead / over / boot`），`gameplay` 标记决定 DRS 是否生效 |
 | `drs` | 1.2 | 动态分辨率状态机：30 帧窗口三判据（工时 / 帧间隔 / 掉帧）→ −0.08 或 +0.04，冷却与退避 |
-| `renderer` | 1.0 | 双后端合成（WebGL 胶片后期 / Canvas2D+CSS 后期），`auto` 按设备探测与学习记忆选择 |
+| `renderer` | 1.0 | 双后端合成（WebGL 胶片后期 / Canvas2D+CSS 后期），`auto` 按设备探测与学习记忆选择；v1.6.3 画质「流畅」（`fxLevel=0`）时 2D 合成跳过每帧整屏胶片后期层（保留受伤/酸液反馈） |
 | `profiler` | 1.0 | 分阶段 EMA 耗时、最近 180 帧遥测（avg/p95/p99/1%low/hitch）、性能浮层 `overlay(true)` |
 | `storage` | 1.3.7 | 存档信封 `{lv,sum,len,data}` + Rust CRC32 校验 + 备份槽自愈 + 旧裸 JSON 兼容 |
 | `rng` | 1.3.6 | Rust SplitMix64 随机源（`seed/next/range/int/chance/pick/stats`），震屏/粒子等消费 |
@@ -44,7 +44,7 @@
 | `query` | 1.3.8 | 碰撞查询（Rust 均匀网格宽相位 + 精确线段通道 `clear` / 射线 `ray`） |
 | `nav` | **1.5.0** | 导航流场（网格烘焙 / 8 邻域 BFS / 有界搜索 / 3 步前瞻方向）+ **A* 网格寻路**（`findPath / pathStats`） |
 | `camera` | **1.4.0** | 2D 摄像机（指数跟随 / 边界钳制 / trauma 震屏 / 冲击缩放） |
-| `input` | 1.4.0 | 输入映射（动作-键位独占绑定 / 按下-松开边沿 / 摇杆死区与曲线整形） |
+| `input` | **1.6.3** | 输入映射（动作-键位独占绑定 / 按下-松开边沿 / 摇杆死区与曲线整形）；v1.6.3 打包副本：`tickPack` 随帧下发 32 位 down/pressed/released 位掩码快照（`_snap`），`inputStickPack` 单次过桥整形 |
 | `anim` | **1.5.0** | 补间动画（512 容量 Tween 池 / 14 种缓动 / delay / yoyo / loop / 分组取消） |
 | `physics` | **1.5.0** | 运动学圆体碰撞求解（≤7px 子步 / 2 遍顺序推出 / 边界钳制 / 最深穿透探测） |
 | `noise` | **1.6.0** | 程序化噪声（Rust `noise.rs`）：value / Perlin / fBm / ridged / billow / Worley |
@@ -53,7 +53,8 @@
 | `layer` | **1.6.2** | 离屏图层缓存 + **增量平移**（`drawWorld(g,{key,cw,ch,pad,maxPx},bake)` 设备像素 1:1 直贴；v1.6.2 视口将出边距时整像素自拷贝平移 + 只重烘露出条带，`shifts/strips/shiftMs/lastShiftMs` 统计；`invalidate/dispose/stats`）|
 
 > v1.6.1 起提供三条**零 JSON 快路径**（`camera.fast` / `input.fast` / `tickFast`）与 `layer` 统计，皆并入 `profiler.snapshot().fastPath`。
-> **v1.6.2** 为纯性能版本：Rust 内核仅升版本号（`VERSION = "1.6.2"` / `version_code() = 10602`），导出与 API 不变；优化集中在 JS/渲染层（layer 增量平移、小地图节流前置/尺寸缓存/合图总览、drawEnemy 去分配）。
+> **v1.6.2** 为纯性能版本：Rust 内核仅升版本号（`1.6.2` / `10602`），导出与 API 不变；优化集中在 JS/渲染层（layer 增量平移、小地图节流前置/尺寸缓存/合图总览、drawEnemy 去分配）。
+> **v1.6.3** 为性能优化第三轮（针对 APK JNI 跨桥）：Rust 内核新增 `tick_pack`（12 字段含输入位掩码）/ `cam_step_pack`（8 字段）与 `input::action_masks()`，wasm 与 JNI 各 +3 导出（JNI 126→**129**）；JS `PACK_FAST` 在 `jni`（或 `__lvPack=true`）启用，每帧内核调用基地 20→**2.0**、第一幕 21.6→**3.0~4.1**；默认帧率 60（旧档默认不限迁移 60，手选不限保留）；流畅画质跳过整屏后期层。
 
 > `LVEngine.selftest()` 共 **40** 项（Rust 侧 17 项 + 原生内核 1 项 + 引擎子系统 22 项），`LVEngine.info()` 返回完整快照。
 
@@ -61,8 +62,8 @@
 
 | 文件 | 职责 | 关键常量 |
 | --- | --- | --- |
-| `lib.rs` | 版本（`VERSION = "1.6.2"`、`version_code() = 10602`）、模块导出 | — |
-| `engine.rs` | 每帧状态机 + 子系统聚合 + 全部 JSON 协议（`overlay_json / info_json / selftest_json` 等） | — |
+| `lib.rs` | 版本（`VERSION = "1.6.3"`、`version_code() = 10603`）、模块导出 | — |
+| `engine.rs` | 每帧状态机 + 子系统聚合 + 全部 JSON 协议（`overlay_json / info_json / selftest_json` 等）；v1.6.3 `tick_pack`（12 字段，跳过帧 `steps=-1` 且不清输入边沿）/ `cam_step_pack`（8 字段） | — |
 | `time.rs` | 固定步时钟 + 帧率上限截止时刻累加器 | `STEP = 1/60`、`MAX_STEPS 4` |
 | `drs.rs` | 动态分辨率状态机 | `MIN 0.55 / MAX 1.0`、窗口 30 帧 |
 | `pacing.rs` | 180 帧环形缓冲遥测 | `N = 180` |
@@ -73,14 +74,14 @@
 | `query.rs` | 碰撞查询宽相位 + 精确测试 | `MAX_COLLIDERS 4096`、`MAX_CELLS 262144` |
 | `nav.rs` | 导航流场 + A* 寻路（v1.5.0） | `MAX_NAV_CELLS 524288`、`NEAREST_R 5`、`FOCUS_NONE -9999`、`PATH_DEFAULT_MAX_EXPAND 120000`、`PATH_MAX_EXPAND_CAP 200000` |
 | `camera.rs` | 2D 摄像机 | `FOLLOW_K 6.5`、`TRAUMA_MAX 1.8`、`PUNCH_MAX 1.6`、`SHAKE_PX 15`、`PUNCH_ZOOM 0.027` |
-| `input.rs` | 输入映射 | `MAX_ACTIONS 24`、`MAX_KEYS 32`、`DEFAULT_DZ 0.16`、`DEFAULT_CURVE 1.25` |
+| `input.rs` | 输入映射；v1.6.3 `action_masks() -> (down,pressed,released)` 位掩码 | `MAX_ACTIONS 24`、`MAX_KEYS 32`、`DEFAULT_DZ 0.16`、`DEFAULT_CURVE 1.25`、掩码上限 32 动作 |
 | `anim.rs` | 补间动画（v1.5.0） | `MAX_TWEENS 512`、`EASE_COUNT 14`、`LOOP_INF -1`、`MAX_LAP_STEPS 64` |
 | `physics.rs` | 运动学圆体碰撞求解（v1.5.0） | `MAX_SUBSTEP_PX 7`、`MAX_SUBSTEPS 4096`、`RESOLVE_PASSES 2` |
 | `noise.rs` | 程序化噪声（v1.6.0）：`hash_u32 / value2 / perlin2 / fbm2 / ridged2 / billow2 / worley2` + `Noise` 统计门面 | `MAX_OCTAVES 8` |
 | `steer.rs` | 转向与群集（v1.6.0，v1.6.1 性能）：`SteerSystem`（512 智能体池、8 种行为位掩码、邻居查询、AVOID 走 `QueryWorld` 射线）；v1.6.1 全缓冲复用 + 稠密均匀网格宽相位（`gridSteps` 统计） | `MAX_STEER_AGENTS 512`、`ATT_SEEK 1 … ATT_AVOID 128`、`STEER_GRID_MIN 96`、`STEER_GRID_MAX_CELLS 4096`、密度阈值 8% |
 | `fsm.rs` | 有限状态机（v1.6.0）：`FsmSystem`（事件/每帧守卫/超时、变量、通配 from、JSON dump/stats） | `MAX_FSM_MACHINES 16`、`STATES 32`、`TRANSITIONS 128`、`VARS 16` |
-| `wasm_api.rs` | wasm C ABI（`lv_*` 导出 + `lv_call(op)` JSON 通道；v1.6.0 增 40 个导出：`lv_noise_*` 7 / `lv_steer_*` 16 / `lv_fsm_*` 17；**v1.6.1 增 7 个零 JSON 快路径**：`lv_tick_fast / lv_tick_field / lv_cam_step_fast / lv_cam_field / lv_input_down_idx / lv_input_pressed_idx / lv_input_released_idx`，并复用 OUT 容量） | wasm 203420 B / 内嵌 b64 271228 字符 |
-| `jni_api.rs` | 126 个 `Java_com_lambvespers_game_LVNativeBridge_native*`（v1.6.0 +40，v1.6.1 +7：`nativeTickFast / TickField / CamStepFast / CamField / InputDownIdx / InputPressedIdx / InputReleasedIdx`） | — |
+| `wasm_api.rs` | wasm C ABI（`lv_*` 导出 + `lv_call(op)` JSON 通道；v1.6.0 增 40 个导出：`lv_noise_*` 7 / `lv_steer_*` 16 / `lv_fsm_*` 17；**v1.6.1 增 7 个零 JSON 快路径**：`lv_tick_fast / lv_tick_field / lv_cam_step_fast / lv_cam_field / lv_input_down_idx / lv_input_pressed_idx / lv_input_released_idx`，并复用 OUT 容量；**v1.6.3 增 3 个打包导出**：`lv_tick_pack / lv_cam_step_pack / lv_input_stick_pack`） | wasm 205162 B / 内嵌 b64 273552 字符 |
+| `jni_api.rs` | 129 个 `Java_com_lambvespers_game_LVNativeBridge_native*`（v1.6.0 +40，v1.6.1 +7，v1.6.3 +3：`nativeTickPack / nativeCamStepPack / nativeInputStickPack`） | — |
 
 ## 4. 子系统 API 参考（JS 门面）
 
@@ -265,6 +266,16 @@ LVEngine.layer.stats()
 - **显存登记**：每次烘焙 `assets.track('layer','cache',cv)`，`info().layer` 与性能浮层 `图层 烘B/移S/中H/耗时ms` 可查。
 - **测试**：`tests_v162/test_engine162_layer.py`（合成 500 帧平移逐点验色映射 0 误差、缩放/pad/key/dispose 边界、真实基地奔跑 3s：bakes=0 · shifts≥1 · shiftMs<8ms）。
 
+### 4.11 跨桥打包快通道（v1.6.3，APK JNI 每帧 20+ → 2~4 次）
+
+`PACK_FAST = api.tickPack && api.camStepPack && api.inputStickPack && (nativeKind === 'jni' || window.__lvPack === true)`；`info().fastPath.pack` 可查。浏览器 wasm 默认仍走 v1.6.1 零 JSON 数值快路径，但同一套 `*_pack` 导出已就绪（测试用 `window.__lvPack=true` 强制验证）。
+
+- **`tickPack(now, fpsCap, prevU, prevR, prevP) → "steps,dt,rawDt,rawMs,fps,drs,resized,active,skipped,downMask,pressedMask,releasedMask"`**：`steps=-1` 表示本帧被帧率上限跳过；**跳过帧不读也不清输入边沿**（`end_frame` 只在非跳过帧调用），保证 30/45fps 节流时跨跳过帧的按下/松开边沿仍在下一非跳过帧被收到。
+- **`camStepPack(dt, tx, ty) → "x,y,ox,oy,trauma,punch,zoom,steps"`**：替代 `camStepFast + 8×camField`，逐帧一次跨桥。
+- **`inputStickPack(x, y, dz, curve) → "x,y,len"`**：替代 `inputStick + stickX/Y/Len` 4 次跨桥（每次 pointermove 同步拖动立即生效，不占用 tick 时隙）。
+- **输入位掩码快照**：`input._applyMasks(d, p, r)` 保存本帧掩码（`_snap.valid=true`），`input.down/pressed/released(action)` 直接位测（动作下标 = `inputStats().actions` 登记顺序，先查缓存）；`bind/unbind/clearBindings/keyDown/keyUp/clear/endFrame` 调 `_invalidate()` 使快照失效，事件回调里的直接查询自动回落原生查询并刷新下标表；`input.endFrame()` 在 `PACK_FAST` 下只 `_invalidate()`，不再过桥。
+- **实测（模拟打包通道，`tests_v163/test_pack163.py`）**：基地静止/移动每帧 2.0/2.1 次（`lv_tick_pack` 1 + `lv_cam_step_pack` 1，移动时 `lv_nav_flow` 0.1）；第一幕静止/移动 3.0/4.1 次（另 `lv_query_clear` 1~2）；摇杆 `lv_input_stick_pack=1`，`endFrame` 0 次；移动坐标与旧路径一致。
+
 ## 5. 双桥对照
 
 | 通道 | Web（wasm） | Android（JNI） | 说明 |
@@ -279,20 +290,23 @@ LVEngine.layer.stats()
 | noise（v1.6.0） | `lv_noise_value / perlin / fbm / ridged / billow / worley`（3 参，fbm 类带 `(x,y,seed,octaves,lac,gain)`）+ `lv_noise_stats(OUT)` | `nativeNoiseValue / Perlin / Fbm / Ridged / Billow / Worley / NoiseStats→String` | 返回噪声值（f64）或 JSON |
 | steer（v1.6.0） | `lv_steer_add / remove / clear / count / set_target / set_flags / set_params / seed / step / x / y / vx / vy / agent(OUT) / dump(OUT) / stats(OUT)` | `nativeSteerAdd … nativeSteerStats`（16 个） | `step` 返回推进数，非法 dt 返回 -1 |
 | fsm（v1.6.0） | `lv_fsm_create / destroy / clear / add_state / add_transition / add_var / set_var / get_var / set_state / fire / tick / current / state_time / state_count / machine(OUT) / dump(OUT) / stats(OUT)` | `nativeFsmCreate … nativeFsmStats`（17 个） | 字符串参数经 `INBUF` 传入 |
+| 打包快通道（v1.6.3） | `lv_tick_pack / lv_cam_step_pack / lv_input_stick_pack` | `nativeTickPack / nativeCamStepPack / nativeInputStickPack`（3 个） | 单次跨桥返回逗号分隔字符串；`tickPack` 12 字段含 down/pressed/released 位掩码 |
 | 快路径（v1.6.1） | `lv_tick_fast(now,cap,u,r,p)→i32`（bit30 成功 · bit0 resized · bit1 skipped · bit2 active · bits4..19 steps）+ `lv_tick_field(i)`（dt/rawDt/rawMs/fps/drs）；`lv_cam_step_fast(dt,tx,ty)→i32` + `lv_cam_field(i)`（x/y/ox/oy/trauma/punch/zoom/steps，对应 Rust `cam_step_raw`）；`lv_input_down_idx / lv_input_pressed_idx / lv_input_released_idx(idx)` | 同名 JNI：`nativeTickFast(…,double[5]) / nativeTickField / nativeCamStepFast(…,double[8]) / nativeCamField / nativeInputDownIdx / nativeInputPressedIdx / nativeInputReleasedIdx`（7 个） | 热路径免 JSON 解析/拼接；数值写入复用静态数组，字段按下标读取 |
 
 ## 6. 构建与测试（完整链路）
 
 ```bash
 export PATH="$HOME/.cargo/bin:$PATH"
-cd rust/lvengine && cargo test --release            # Rust 单测 128 项
-cd ../.. && bash rust/build_wasm.sh                  # → rust/lvengine.wasm (203420 B)
+cd rust/lvengine && cargo test --release            # Rust 单测 130 项
+cd ../.. && bash rust/build_wasm.sh                  # → rust/lvengine.wasm (205162 B)
 ANDROID_HOME=/path/to/android-sdk bash rust/build_android.sh   # → jniLibs/<abi>/liblvengine.so
-python3 build.py                                     # → index.html（内嵌 wasm b64 271228 字符）
-ANDROID_HOME=... VERSION_NAME=1.6.2 VERSION_CODE=19 bash android/tools/build_apk.sh
+python3 build.py                                     # → index.html（内嵌 wasm b64 273552 字符）
+ANDROID_HOME=... VERSION_NAME=1.6.3 VERSION_CODE=20 bash android/tools/build_apk.sh
 ```
 
 测试资产（Playwright 真实页面）：
+- `tests_v163/test_pack163.py` —— **v1.6.3 专项（20 项）**：默认/强制打包开关；`info().fastPath.pack`；selftest 40 项；`stick` 单次 `lv_input_stick_pack` 且输出 {0.8,0.6,1.0}；`endFrame` 0 调用；基地静止/移动 2.0/2.1 次、第一幕 3.0/4.1 次；无逐动作 down/pressed/released；移动坐标与旧快路径一致；30fps 限帧下跨跳过帧按下/松开边沿不丢；默认 60 与旧档 `fps=0` 迁移/手选不限保留/显式 30/45 保留。
+- `tests_v163/test_engine163.py` / `test_engine163_regress_engine.py` / `test_engine163_regress_subsystems.py` / `test_engine163_layer.py` / `smoke_v163.py` / `visual_diff_v163.py` —— v1.6.3 版本的专项、内核回归、子系统回归、图层回归、冒烟与跨版本/打包通道视觉等价（v1.6.2 vs v1.6.3 与 默认 vs 打包：动态实体以外的世界/玩家/后期逐像素等价 mean_abs≤0.92/255、>24 差像素 ≤0.44%；流畅画质按预期跳过后期层 mean_abs 12.9）。
 - `tests_v162/test_engine162_layer.py` —— **v1.6.2 专项**：layer 合成场景 500 帧增量平移（返回码 1/2/3 计数、地图映射逐点验色与整张重烘内部色块 0 差异、dx 回位/覆盖/缩放 1.005 缩放贴 vs 1.05 重烘/pad=8 不启用/换 key/dispose）；真实基地奔跑 3s（bakes=0 · shifts=3 · strips=3 · shiftMs 0.3ms）；小地图节流前置（85ms 内 20 次调用 0 次 drawImage）、尺寸缓存与 ResizeObserver、`miniHubBase` 1024×757 概览缓存复用与 key；drawEnemy 常量与浮层文案。
 - `tests_v162/test_engine162.py` / `test_engine162_regress_engine.py` / `test_engine162_regress_subsystems.py` / `smoke_v162.py` / `visual_diff_v162.py` / `bench_v162.py` —— v1.6.2 版本的专项、内核回归、子系统回归、冒烟、视觉等价与基准。
 - `tests_v161/test_engine161.py` —— 专项：启动 / 版本 1.6.1 / 19 模块 / 自检 40 项（含「离屏图层（引擎）」）/ v1.6.1 快路径（`layer.available` · `camera.fast` · `input.fast` · `layer.stats`）；noise / steer / fsm 全套行为与对拍；基地 14080×10240 与第一幕 60fps、浮层含 `图层 烘B/中H`。
@@ -319,6 +333,8 @@ ANDROID_HOME=... VERSION_NAME=1.6.2 VERSION_CODE=19 bash android/tools/build_apk
 | v1.6.2 `hub_minimap_ms`（紧循环中位） | 0.338 → 0.045 ms/帧 | -86.7% |
 | v1.6.2 `base_hud` / `ch1_hud`（紧循环中位） | 0.058 → 0.009 / 0.014 → 0.010 ms/帧 | -84.3% / -28.6% |
 | v1.6.2 函数耗时（无节流 base_move） | updateHUD 0.255→0.044 · drawMiniMap 0.236→0.032 ms/次 | -83% / -86% |
+| v1.6.3 每帧内核调用（模拟打包通道） | 基地 20 → **2.0** 次；第一幕 21.6 → **3.0~4.1** 次 | 跨桥次数 -90% / -83%（APK JNI 收益） |
+| v1.6.3 摇杆 pointermove 跨桥 | 4 次 → **1 次**（`inputStickPack`） | -75% |
 
 ## 8. 版本记录（引擎线）
 
@@ -336,7 +352,8 @@ ANDROID_HOME=... VERSION_NAME=1.6.2 VERSION_CODE=19 bash android/tools/build_apk
 | 1.5.0 | 补间动画 / 运动学碰撞求解 / A* 网格寻路三子系统；JNI 79 导出（+17）；wasm +17 导出（op 21/22/23）；自检 33 项；单测 102；闪避位移改由引擎物理求解 |
 | 1.6.0 | 程序化噪声 / 转向群集 / 有限状态机三子系统；JNI 119 导出（+40）；wasm +40 导出；自检 39 项；单测 126；wasm 197589 B；`steer.step` 非法 dt 返回 -1 |
 | 1.6.1 | 性能优化版：steer 0 分配 + 稠密网格宽相位；双桥 7 个零 JSON 快路径；离屏图层 `LVEngine.layer` + 基地静态层；自检 40 项；单测 128；JNI 126；wasm 203420 B |
-| **1.6.2** | **性能优化第二轮：layer 增量平移（自拷贝平移 + 条带重烘，基地奔跑 11.7ms→0.3ms）；小地图节流前置 + 尺寸缓存/ResizeObserver + 合图总览 1024×757 烘焙（`drawMiniMapHub` -83%）；drawEnemy 去分配；内核版本 1.6.2/10602，导出不变；`tests_v162` 全套通过** |
+| 1.6.2 | 性能优化第二轮：layer 增量平移（自拷贝平移 + 条带重烘，基地奔跑 11.7ms→0.3ms）；小地图节流前置 + 尺寸缓存/ResizeObserver + 合图总览 1024×757 烘焙（`drawMiniMapHub` -83%）；drawEnemy 去分配；内核版本 1.6.2/10602，导出不变；`tests_v162` 全套通过 |
+| **1.6.3** | **性能优化第三轮（APK 跨桥）：`tick_pack` / `cam_step_pack` / `input_stick_pack` + 32 位输入位掩码快照（基地每帧内核调用 20→2.0、第一幕 21.6→3.0~4.1）；JNI +3 → 129 导出（Java 桥 133 方法）；wasm 205162 B；默认帧率 60 + 旧档迁移；流畅画质跳过整屏后期层；单测 130；`tests_v163` 全套通过** |
 
 ## 9. 商用与兼容说明
 
