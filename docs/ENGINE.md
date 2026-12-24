@@ -891,3 +891,38 @@ APK 原生 GL 渲染路径下，**开枪后**与**刚进入游戏/切章节时**
 - **回归（`tests_v1812`）**：冒烟 40/40（selftest 40/40，ch1 60fps）；登录探针 64/64；原生 GL 专项（`?pack=off` 运行时烘焙路径）全过；节拍探针 10/10；引擎内核回归 ALL OK；子系统 ALL PASS；引擎专项 ALL PASS；图层专项 ALL PASS；perf 19/19；打包 20/20；视觉等价 8/8（冻结对比改为停环 + 固定出生点，消除两路径动态相位差）。
 - **index.html**：2,436,648 chars / 2,559,403 B / md5 `e7aea69f5605aa444ab3d1d8a7fd2f49`；仓库根目录、`android/app/src/main/assets/index.html` 与 APK 内 `assets/index.html` 一致。
 - **APK**：`versionName 1.8.12 / versionCode 37 / 6,080,412 B / md5 6eaa21b176b8e46141eb47018edbb52c`；aapt 校验包名 `com.lambvespers.game`、minSdk 24、targetSdk 34；未启动 Android 模拟器，按静态校验、回归探针与 mock 原生桥交付。
+
+---
+
+## 24. v1.8.13：预烘焙纹理资源包内嵌进单文件（修复“资源包暂不可用”）
+
+### 24.1 问题定位
+- 加载页出现的「纹理资源包暂不可用，已切换实时烘焙…」来自 `build.py` 的 `loadPackThen` 失败分支：`LVResPack.load` 返回 `p.ready=false` 且 `p.status!=='disabled'` 时显示该文案。
+- v1.8.12 把 9.5 MB 资源包放在 `https://qwertyuio12378.github.io/lamb-vespers/respack/lamb-respack-v1.8.12.bin`，运行时用 `fetch(..., {mode:'cors'})` 下载。但 Android APK 的 `MainActivity` 对 WebView 设置了 `setBlockNetworkLoads(true)`（**页面本身不加载任何网络资源**，`INTERNET` 只供原生后台线程静默拉取更新），因此 APK 内的 `fetch` 被系统直接阻断，必然失败并退回运行时烘焙；豆包在线页 / 本地预览也可能受跨域或 CSP `connect-src` 限制而失败。这就是“说不可用”的真实原因。
+- 修复方向：资源包是构建期固定的静态数据，不应在运行时依赖网络。将其直接内嵌进单文件 `index.html`，APK、在线页、离线本地文件三种载体都从本地字节解码。
+
+### 24.2 实现
+- **资源包生成**：`tools_build_respack.py` 版本升到 1.8.13，输出 `respack/lamb-respack-v1.8.13.bin`（9,495,733 B：头部 `LVRESPK1` + uint32LE 清单长度 + 15,397 B JSON 清单 + 9,480,324 B 负载，532 块 = bg 392 + static 140，每块偏移/长度 + 整体 CRC32）。
+- **构建期内嵌（`build.py`）**：读取 `LV_PACK`（默认仓库 `respack/lamb-respack-v1.8.13.bin`），base64 后写入 `<script type="application/octet-stream" id="lvRespack">`（12,660,980 字符），位置紧随内嵌 wasm 的 `<script id="lvWasm">`；单文件 `index.html` 15,223,396 B / 14.52 MiB（低于豆包在线页 20 MiB 单文件上限）。
+- **本地解码（`src/respack.js`）**：
+  - 新增 `embeddedB64()` 读取 `#lvRespack`（去空白），`packSource()` 优先级：`window.__LV_RESPackURL`（调试覆盖）→ `?pack=off`（禁用）→ `?packurl=`（强制网络）→ **内嵌资源包** → 旧版远程 URL 兜底。
+  - 新增 `decodeEmbedded(b64, onProgress)`：按 786,432 字符（=576 KB 二进制，4 的倍数）分片 `atob`，逐片写入预分配 `Uint8Array`，片间 `setTimeout(0)` 让出主线程刷新加载页进度；总字节按 base64 padding 精确计算。
+  - `R.load`：内嵌模式下跳过 IndexedDB 读写与 `fetch`，直接 `decodeEmbedded → parsePack（魔数/版本/长度/CRC32 校验）→ status='ready', source='embedded'`；`R.stats()` 中 `source` 为 `embedded`、`cacheHit=false`。
+- **加载页（`build.py` BOOT_LOADER）**：`phase==='embedded'` 时显示「正在解包内嵌预烘焙纹理资源包 XX%（已/总 MB）…」，进度映射 16%→35%；完成后显示「预烘焙纹理资源包已就绪（9.1 MB · 532 块）」。失败分支文案改为「预烘焙资源包加载失败，已切换实时烘焙…」，正常内嵌路径不会触发。
+- **零网络依赖**：APK 的 `setBlockNetworkLoads(true)` 不再影响资源包；离线、在线页 CSP/跨域受限、`file://` 本地预览均可用；`?pack=off` 仍可禁用回退做测试。
+- **保留不变**：原生 GL 路径的资源包直传 WebP（`__lvPackKey` → `LVResPack.b64` → `glUploadTexAsync`）、`engine.js` 的 `tilePacks` / `tileBakes=0` 路径、越界分块裁剪、v1.8.11 运行时烘焙回退、DRS 0.85~1.0、帧节拍与黑屏修复全部保留。
+
+### 24.3 验证（v1.8.13 / versionCode 38）
+- **版本同步**：`src/engine.js` VERSION=1.8.13；`src/respack.js` VERSION=1.8.13 / `PACK_FILE=lamb-respack-v1.8.13.bin`；`rust/lvengine/src/lib.rs` VERSION=1.8.13 / `version_code()`=10813；`Cargo.toml` / `Cargo.lock` 1.8.13；`android/app/build.gradle` versionCode 38 / versionName 1.8.13；workflow `VERSION_NAME=1.8.13 VERSION_CODE=38`；`lvgl_cpp.cpp` `LVGL_CPP_VERSION "1.8.13"`；登录页公告新增 v1.8.13「资源包内嵌 · 不再提示不可用」。
+- **Rust**：`cargo test --release` 137 passed；`lvengine.wasm` 209,135 B / sha256 `57609a643a0cfaae94fe5a30191f267682608373fe48648e044001e018ebadb2`；`liblvengine.so` arm64 618,752 B / armv7 442,232 B；`liblvglcpp.so` arm64 2,393,232 B / armv7 1,564,416 B（均重建）。
+- **资源包**：`respack/lamb-respack-v1.8.13.bin` 9,495,733 B / sha256 `c3fbee2adeff73b504a9be54308e2c44b4e80ebf486cd27ff8d8cc30a6f4ac51`，532 块（bg 392 / static 140），清单 15,397 B；生成耗时 22.6s。
+- **内嵌资源包专项探针（`tests_v1813/probe_respack1813.py`，mock `window.LVNative` 原生 GL）**：
+  - 加载页 1.1s 内完成内嵌解码（`status=ready, source=embedded, 532 块, 9,495,733 B`），`#lvRespack` 文本长度 12,660,980，全程 HTTP 请求 0 次，按初始存档预解码 9 块，启动无错误。
+  - A 第一幕可见 4 块全部来自资源包（`tileBakes=0`，9 块 648² WebP 异步上传均以 `UklGR` 开头，`syncFull=0`，无分块 `toBlob` 重编码）。
+  - B 传送到新区域可见 6 块全部命中资源包（`tileBakes` 仍为 0，9 块 648² WebP 直传，无重编码）。
+  - C 刷新页面仍 `source=embedded`，全程仍 0 次网络请求，预解码 9 块。
+  - D 进入基地 bg 6/6 + static 6/6 全部命中资源包（`tileBakes=0`，29 块 648² WebP 直传）。
+  - E `?pack=off` 禁用资源包回退运行时烘焙（`status=disabled`，`tileBakes=7, tilePacks=0`，无 JS 报错）。
+- **回归（`tests_v1813`）**：冒烟 40/40（selftest 40/40，第一幕 59.9fps）；登录 64/64；原生 GL mock 全过；节拍 10/10；引擎内核回归 ALL OK；子系统 ALL PASS；引擎专项 ALL PASS；图层 ALL PASS；perf 19/19；打包 20/20；视觉 8/8。
+- **index.html**：15,223,396 B / md5 `fb39650a0145827f3422e22a23bac6d4`；仓库根目录、`android/app/src/main/assets/index.html` 与 APK 内 `assets/index.html` 三者 md5 一致。
+- **APK**：`versionName 1.8.13 / versionCode 38 / 15,386,524 B / md5 86e649b39b1ac0bac424392960cd912b`；aapt 校验包名 `com.lambvespers.game`、minSdk 24、targetSdk 34；未启动 Android 模拟器，按静态校验、离线无网络加载探针与 mock 原生桥交付。

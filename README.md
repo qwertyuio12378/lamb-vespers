@@ -3,8 +3,8 @@
 复古邪典（cult）俯视角射击小游戏 —— 单文件 HTML5 游戏（自研引擎 **LVEngine** 驱动）+ 原生 Android 在线壳 APK。
 
 - 🎮 **在线试玩（GitHub Pages）**：<https://qwertyuio12378.github.io/lamb-vespers/>
-- 📱 **安卓 APK 下载**：[`apk/lamb-vespers-v1.8.12.apk`](apk/lamb-vespers-v1.8.12.apk)（约 5.8 MB，含 Rust 原生引擎 `liblvengine.so` + C++17 多线程渲染库 `liblvglcpp.so`，也可在 [Releases](../../releases) 页面下载）
-- 🔗 **APK 直链**：<https://qwertyuio12378.github.io/lamb-vespers/apk/lamb-vespers-v1.8.12.apk>
+- 📱 **安卓 APK 下载**：[`apk/lamb-vespers-v1.8.13.apk`](apk/lamb-vespers-v1.8.13.apk)（约 14.7 MB，单文件内嵌完整游戏 + 532 块预烘焙纹理资源包 + Rust 内核 wasm，含 `liblvengine.so` + C++17 多线程渲染库 `liblvglcpp.so`，也可在 [Releases](../../releases) 页面下载）
+- 🔗 **APK 直链**：<https://qwertyuio12378.github.io/lamb-vespers/apk/lamb-vespers-v1.8.13.apk>
 
 ![icon](android/design/icon-512.png)
 
@@ -53,7 +53,7 @@
 | 快路径（v1.6.6） | **移动端渲染/合成再减负**：火舌归一化三层精灵（每火舌 平移+旋转+缩放+drawImage）、环境微粒圆点精灵、NPC 脚下名牌精灵、室内吊挂物去摆动烘焙（锚点旋转/平移）、室内门垫/虚线框/箭头/名牌精灵化、改装台箭头精灵化；小地图静态地名烘进 1024 概览、扫描线改 1 张缓存贴图、四门/外环门线/拾取物/NPC/羊群标记合批、`drawMiniMapHub` 单次 229→110 ops 且节流 0.18→0.24s；触屏模式全组件关闭 `backdrop-filter`（含常驻 `.scrap-chip`）并隐藏 `.fx` DOM 层。**opfn 实测 ops/帧**：base_move 448→**290**（-35%）、ch1_idle 355→**217**（-39%）；精灵缓存上限 140→220；Rust 1.6.6/10606，wasm 205173 B、单测 131、JNI 129 不变；`tests_v166` 全套通过 |
 | **Native（Rust 原生内核 · 唯一内核实现）** | 内核（固定时间步时钟 / 帧率上限节流 / DRS 动态分辨率状态机 / 帧时间遥测 pacing / Profiler 采样 / 场景上下文 / 随机源 / CRC32 / 碰撞查询）**只有一份 Rust 实现**（`rust/lvengine`），`engine.js` 里**不再有任何 JS 引擎实现/回退**：`drs.feed`、`time._sample`、`loop._tickJs`、`profiler.endFrame` 已全部删除。两种载体跑的是同一份 Rust 代码、同一个 JSON 协议：**Android APK** → `window.LVNative`（`LVNativeBridge` JNI）→ `liblvengine.so`；**浏览器 / 网页版** → `index.html` 里内嵌的 `<script id="lvWasm">`（`lvengine.wasm` 的 base64，同步 `new WebAssembly.Module/Instance` 实例化），接口与 JNI 桥同名同参。两者都不可用（WebAssembly 被禁用且无 `window.LVNative`，或原生内核运行中抛异常）→ `LVEngine.available=false` / `core=halted`：**不启动引擎、不出帧、不兜底**，全屏提示层 `#lvEngGate`（「LVENGINE · RUST CORE REQUIRED / 引擎内核未启动」）。JS 侧只剩渲染（Canvas2D / WebGL）、DOM、音频与逐帧调用原生 `tick()` 的薄胶水层 |
 
-### Rust 原生内核（`rust/lvengine`，v1.8.12）
+### Rust 原生内核（`rust/lvengine`，v1.8.13）
 
 | 模块 | 说明 |
 | --- | --- |
@@ -102,9 +102,9 @@
 | 项目 | 说明 |
 | --- | --- |
 | 包名 | `com.lambvespers.game` |
-| 版本 | v1.8.12（versionCode 37） |
+| 版本 | v1.8.13（versionCode 38） |
 | 兼容 | Android 7.0+（minSdk 24），targetSdk 34 |
-| 体积 | 约 5.8 MB（内嵌完整游戏（含内嵌 wasm 内核）+ `liblvengine.so` + `liblvglcpp.so` × 2 ABI） |
+| 体积 | 约 14.7 MB（内嵌完整游戏（含内嵌 wasm 内核 + 532 块预烘焙纹理资源包）+ `liblvengine.so` + `liblvglcpp.so` × 2 ABI） |
 | 签名 | `android/keystore/lamb-vespers.jks`（alias / storepass / keypass 均为 `lambvespers`） |
 | 权限 | `INTERNET`、`VIBRATE`（页面本身不加载网络资源，`INTERNET` 仅用于原生后台线程静默拉取线上更新） |
 
@@ -220,3 +220,4 @@ ANDROID_HOME=/path/to/android-sdk bash android/tools/build_apk.sh
 | **v1.8.10（APK v1.8.10 · versionCode 35）** | **画面发糊修复（清晰度与流畅度重新平衡）**。① **原生 GL 缓冲**：`NativeGLView.applyFixedSize` 由 0.5× 物理像素（1600 宽屏仅 800×360，被 SurfaceFlinger 2× 放大）提到 **0.8×**（1600→1280×576，上限 1920，下限 640），2x MSAA 场景下矢量/文字边缘明显变锐。② **触屏基准分辨率**：`core.js view.baseDpr` 上限由 1.0 提到 **1.4**（标准 1.4×，高清 1.82×；「流畅」档保持 1.0×0.62 不变），1600 CSS 800 宽屏画布由 800×360 → **1120×504**，贴图/分块不再 2× 拉伸。③ **DRS 下限**：Rust `drs.rs` 与 JS 镜像 `min` 由 0.55 提到 **0.85**，最差有效倍率 1.4×0.85=**1.19×**（仍高于旧版满血 1.0×），彻底消除跌到 440×198 的 3.6× 模糊；单向锁定机制保留。④ 设置画质说明与登录页公告同步；Rust 单测适配 137 passed；wasm/双 ABI `.so`/C++ GL 库/HTML/APK 全部重建，`tests_v1810` 全量回归通过。 |
 | **v1.8.11（APK v1.8.11 · versionCode 36）** | **新区域发糊修复（256² 首帧预览 + 背景分块 WebP 异步上传）**。① 根因：APK 原生 GL 路径进入新区域/视野切换首次烘焙 640 世界单位分块时，高清纹理走 `toBlob → FileReader → glUploadTexAsync` 异步上传，完成前 `drawImage` 用 64×64 预览画布（`__lvPreview`/`__lvSync`）同步上传并双线性放大到整个分块（屏幕约 444²~500² 画布、~550 物理像素，约 7~9×），故新区域首帧至上传完成期间明显发糊；高清分块 PNG 体积大（500² 约 207KB），串行桥传递/解码拖慢队列、拉长发糊时长。② `engine.js _bakeTile` 预览由固定 64² 提到 `min(256, max(64, min(w,h)))`（444² 分块 256² 约 1.7× 放大），并按 family 设置 `cv.__lvFastEncode`（仅 `bg` 标 `image/webp`，其他 family 清空防跨池残留）。③ `native_render.js _ensureTexture` 异步 `toBlob` 按 `src.__lvFastEncode || 'image/png'` 选类型，WebP 质量 0.93（实测 500² 分块约 22KB vs PNG 207KB，约 1/9；编码 18.8ms vs 12.5ms，但桥传递/Java 解码/上传队列快约一个量级；不支持时规范回退 PNG）；预览仍同步 PNG，高清就绪后切回并回收预览；`static` 分块/文本/精灵保持 PNG，非原生 Canvas2D 路径不变，DRS/异步上传/超时重试策略不变。④ 公告、版本与原生库同步；`tests_v1811` 全量回归通过（含原生 GL mock 探针新增 256² 预览与 WebP 断言）。 |
 | **v1.8.12（APK v1.8.12 · versionCode 37）** | **预烘焙纹理资源包（加载页一次性下载 + 本地缓存 + 原生 GL 直传）**。① 构建期离线用与运行时相同的 bake 函数把三张户外地图 `bg`（map1 28 + map4 12 + map7 352 = 392 块）与基地 `static`（wallLv 0..3 × 7×5 = 140 块）预烘焙为 648² WebP 0.9，打成单文件资源包 `respack/lamb-respack-v1.8.12.bin`（9,495,733 B，532 块，`LVRESPK1` 头 + JSON 清单 + 负载 + 每块 CRC32）；托管于 GitHub Pages `https://qwertyuio12378.github.io/lamb-vespers/respack/lamb-respack-v1.8.12.bin`。② 启动加载页在引擎 chunk 执行后流式下载资源包并显示真实进度（16%→35%，已/总 MB），校验后写入 IndexedDB 缓存（db `lvrespack`），再次启动直接命中缓存不再请求网络；断网/失败/`?pack=off` 永不阻塞，静默回退 v1.8.11 运行时烘焙。③ 预解码：按出生点预取最多 30 块（并发 4、就绪队列 10），`initUI` 98% 阶段预载入初始场景分块。④ 原生 GL 路径 `drawTiles` 缺失块命中资源包时直接接管就绪画布或异步解码（零现场向量烘焙、不再 `toBlob` 重编码），`native_render.js` 把资源包原始 WebP 字节直接交 `glUploadTexAsync` 异步上传；越界空白分块按世界尺寸裁剪不烘焙不渲染。⑤ 非原生 Canvas2D 网页路径不变；DRS/异步上传/帧节拍/黑屏修复全部保留。⑥ 验证：`tests_v1812/probe_respack1812.py` 全过（第一章 4/4、新区域 6/6、基地 bg 6/6+static 6/6 全部资源包命中，`tileBakes=0`，648² WebP 直传，`?pack=off` 回退正常）；冒烟 40/40、登录 64/64、原生 GL mock、节拍 10/10、引擎/内核回归/子系统/图层/perf 19/19/打包 20/20/视觉 8/8 全过；APK 6,080,412 B / md5 `6eaa21b176b8e46141eb47018edbb52c`，index.html md5 `e7aea69f5605aa444ab3d1d8a7fd2f49` |
+| **v1.8.13（APK v1.8.13 · versionCode 38）** | **预烘焙资源包内嵌进单文件（彻底修复“资源包暂不可用”）**。① 根因：v1.8.12 的资源包放在 GitHub Pages 由运行时 `fetch` 下载，而 APK 的 `MainActivity` 对 WebView 设置了 `setBlockNetworkLoads(true)`（页面不加载网络资源），请求被系统直接阻断；网页在线页/本地预览也可能受跨域或 CSP 限制。于是加载页必然走失败分支显示「纹理资源包暂不可用，已切换实时烘焙…」，退回现场烘焙后新区域又发糊。② 修复：`build.py` 把 9,495,733 B 的 `lamb-respack-v1.8.13.bin`（版本头 + 15,397 B 清单 + 532 块 WebP，CRC 校验）以 base64 内嵌为 `<script type="application/octet-stream" id="lvRespack">`（12,660,980 字符）；`respack.js` 优先读取内嵌节点，分片（768K 字符/片、片间让出主线程）`atob` 解码进 `Uint8Array` 并逐片更新加载页进度「正在解包内嵌预烘焙纹理资源包 XX%（已/总 MB）…」，直接 `parsePack` 校验，不再发任何网络请求、不再依赖 IndexedDB 缓存。保留 `?pack=off` 禁用与 `?packurl=` / `window.__LV_RESPackURL` 强制走网络（测试/回退用）。③ 单文件 `index.html` 15,223,396 B（14.52 MiB，＜豆包在线页 20 MiB 单文件上限）；APK 15,386,524 B，内置 `assets/index.html` 与仓库完全一致，断网秒开直接命中 532 块预烘焙纹理。④ 验证：`tests_v1813/probe_respack1813.py` 全过（`source=embedded`、532 块、9,495,733 B、全程 0 次网络请求、刷新仍 embedded、第一幕 4/4 + 新区域 6/6 + 基地 bg 6/6 + static 6/6 全部资源包接管、`tileBakes=0`、648² WebP 直传、`?pack=off` 回退正常）；Rust 137 passed；冒烟 40/40、登录 64/64、原生 GL mock、节拍 10/10、引擎/内核回归/子系统/图层/perf 19/19/打包 20/20/视觉 8/8 全过；APK md5 `86e649b39b1ac0bac424392960cd912b`，index.html md5 `fb39650a0145827f3422e22a23bac6d4` |
