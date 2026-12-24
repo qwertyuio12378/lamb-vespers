@@ -141,6 +141,13 @@ impl Drs {
 
     /// 喂入一帧的工时 work_ms 与帧间隔 interval_ms；返回 true 表示缩放档位发生了变化（需要 resizeView）。
     pub fn feed(&mut self, now: f64, work_ms: f64, interval_ms: f64, fps_cap: i32, active: bool) -> bool {
+        let budget = self.budget(fps_cap);
+        self.feed_budget(now, work_ms, interval_ms, budget, active)
+    }
+
+    /// v1.8.7：按真实整拍帧预算（ms）喂入 DRS —— 与帧节拍对齐后的 fixed 步长一致，
+    /// 避免 144Hz 屏 48 FPS 整拍（20.83ms）被旧 16.7ms 预算误判为慢帧而反复降分辨率。
+    pub fn feed_budget(&mut self, now: f64, work_ms: f64, interval_ms: f64, budget: f64, active: bool) -> bool {
         if !active {
             self.n = 0;
             self.work = 0.0;
@@ -166,7 +173,6 @@ impl Drs {
         self.interval += interval_ms;
         self.win_ms += interval_ms;
         self.n += 1;
-        let budget = self.budget(fps_cap);
         if interval_ms > budget * self.miss_ratio {
             self.miss += 1;
         }

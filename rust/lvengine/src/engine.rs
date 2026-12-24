@@ -22,7 +22,7 @@ use crate::VERSION;
 #[derive(Clone, Copy, Debug, Default)]
 struct Pending {
     steps: u32,
-    fps_cap: i32,
+    budget_ms: f64,
     raw_ms: f64,
     now: f64,
 }
@@ -664,7 +664,12 @@ impl Engine {
     }
 
     pub fn budget_ms(&self) -> f64 {
-        self.drs.budget(self.last_fps_cap)
+        // v1.8.7：DRS 预算 = 帧节拍对齐后的固定步长（如 144Hz 屏 60 上限 → 48 FPS 整拍 → 20.83ms）
+        if self.time.fixed > 1e-6 {
+            self.time.fixed * 1000.0
+        } else {
+            self.drs.budget(self.last_fps_cap)
+        }
     }
 
     /// 每帧入口：
@@ -681,10 +686,10 @@ impl Engine {
             let r = if pr.is_finite() && pr >= 0.0 { pr } else { 0.0 };
             let p = if pp.is_finite() && pp >= 0.0 { pp } else { 0.0 };
             let total = self.profiler.end_frame(u, r, p, pd.steps);
-            let budget = self.drs.budget(pd.fps_cap);
+            let budget = if pd.budget_ms > 0.0 { pd.budget_ms } else { self.budget_ms() };
             let raw_for_push = if pd.raw_ms > 0.0 { pd.raw_ms } else { total };
             self.pacing.push(raw_for_push, total, budget);
-            if self.drs.feed(pd.now, total, pd.raw_ms, pd.fps_cap, self.active()) {
+            if self.drs.feed_budget(pd.now, total, pd.raw_ms, budget, self.active()) {
                 self.resized_flag = true;
             }
         }
@@ -708,7 +713,7 @@ impl Engine {
         // —— 3) 记录本帧 ——
         self.pending = Some(Pending {
             steps: steps as u32,
-            fps_cap,
+            budget_ms: self.budget_ms(),
             raw_ms: self.time.last_raw_ms,
             now,
         });
@@ -870,7 +875,7 @@ impl Engine {
         // 载体内核形态：APK = JNI + liblvengine.so；浏览器 = 内嵌 lvengine.wasm（同一份 Rust 代码的 wasm32 构建）
         let (kind, lib) = if cfg!(target_arch = "wasm32") { ("wasm", "lvengine.wasm") } else { ("jni", "liblvengine.so") };
         format!(
-            "{{\"version\":{},\"lib\":{},\"kind\":{},\"abi\":{},\"core\":\"rust\",\"fps\":{},\"frame\":{},\"samples\":{},\"avgMs\":{{\"update\":{},\"render\":{},\"present\":{},\"total\":{}}},\"lastSteps\":{},\"drs\":{},\"pacing\":{},\"fixedStepMs\":{},\"maxSteps\":{},\"running\":{},\"scene\":{},\"sceneLabel\":{},\"playing\":{},\"active\":{},\"points\":{},\"rng\":{},\"query\":{},\"nav\":{},\"camera\":{},\"input\":{},\"anim\":{},\"physics\":{},\"noise\":{},\"steer\":{},\"fsm\":{}}}",
+            "{{\"version\":{},\"lib\":{},\"kind\":{},\"abi\":{},\"core\":\"rust\",\"fps\":{},\"frame\":{},\"samples\":{},\"avgMs\":{{\"update\":{},\"render\":{},\"present\":{},\"total\":{}}},\"lastSteps\":{},\"drs\":{},\"pacing\":{},\"fixedStepMs\":{},\"maxSteps\":{},\"vsyncMs\":{},\"stride\":{},\"pacedFps\":{},\"paceChanges\":{},\"running\":{},\"scene\":{},\"sceneLabel\":{},\"playing\":{},\"active\":{},\"points\":{},\"rng\":{},\"query\":{},\"nav\":{},\"camera\":{},\"input\":{},\"anim\":{},\"physics\":{},\"noise\":{},\"steer\":{},\"fsm\":{}}}",
             jstr(VERSION),
             jstr(lib),
             jstr(kind),
@@ -887,6 +892,10 @@ impl Engine {
             self.pacing_json(),
             jnum(round_to(self.time.fixed * 1000.0, 2)),
             self.time.max_steps,
+            jnum(round_to(self.time.vsync_ms, 3)),
+            self.time.stride.max(1),
+            jnum(round_to(self.time.paced_fps, 2)),
+            self.time.pace_changes,
             jbool(self.running),
             self.scene.index(),
             jstr(self.scene.label()),
@@ -912,15 +921,19 @@ impl Engine {
         let d = &self.drs;
         let pk = self.pacing.stats();
         let hs = if t.fixed > 1e-6 { 1.0 / t.fixed } else { 0.0 };
+        let refresh_hz = if t.vsync_ms > 0.0 { 1000.0 / t.vsync_ms } else { 0.0 };
         let mut items: Vec<(String, bool, String)> = Vec::new();
 
         items.push((
             String::from("固定时间步（Rust）"),
             t.fixed > 0.0 && t.fixed <= 0.05 && t.max_steps >= 1,
             format!(
-                "{}Hz × ≤{} 子步 · 已跑 {} 帧",
+                "{}Hz × ≤{} 子步 · 屏 {:.0}Hz / {} 拍整拍（{:.1} FPS）· 已跑 {} 帧",
                 round_to(hs, 1),
                 t.max_steps,
+                refresh_hz,
+                t.stride.max(1),
+                t.paced_fps,
                 t.frame
             ),
         ));
@@ -1258,8 +1271,8 @@ mod tests {
         let mut now = 0.0;
         let mut saw_resize = false;
         for i in 0..60 {
-            now = 1000.0 + i as f64 * 33.3;
-            let o = e.tick(now, 0, 10.0, 14.0, 6.0); // 30ms 工时 + 33ms 间隔 → 慢
+            now = 1000.0 + i as f64 * 16.6667;
+            let o = e.tick(now, 0, 18.0, 14.0, 6.0); // 38ms 工时 > 16.7ms 预算 → 慢
             if o.resized {
                 saw_resize = true;
             }
@@ -1275,7 +1288,7 @@ mod tests {
         e.set_scene(7, false); // boat
         assert_eq!(e.drs.scale, learned, "切场景保留已学到的 DRS 系数");
         for _ in 0..120 {
-            now += 33.3;
+            now += 16.6667;
             e.tick(now, 0, 15.0, 20.0, 8.0);
         }
         assert_eq!(e.drs.scale, learned, "非 gameplay 场景 DRS 不生效且不改系数");
@@ -1317,8 +1330,9 @@ mod tests {
                 assert!(s.contains("\"steps\""));
             }
         }
-        assert_eq!(ran, 60);
-        assert_eq!(skip, 60);
+        // v1.8.7：首拍先建立刷新估计（1 帧），次拍锁定量化跨度（stride=2 且强制接受 1 帧），之后严格 2 拍 1 执行
+        assert_eq!(ran, 61);
+        assert_eq!(skip, 59);
         // 60 帧渲染：每帧在「下一次 tick 入口」被结算（即使那次 tick 被节流），故 60 次
         assert_eq!(e.profiler.samples, 60);
     }
@@ -1562,17 +1576,18 @@ mod tests {
         let s3 = e.tick_pack(1050.0, 0, 1.0, 2.0, 3.0);
         let a3: Vec<&str> = s3.split(',').collect();
         assert_eq!(a3[11].parse::<u32>().unwrap() & 1, 1, "released edge");
-        // 30fps 节流跳帧：skipped=1 / steps=-1，且不消费边沿（下一执行帧仍能取到）
+        // 30fps 节流跳帧（60Hz 屏上限 30 → 整拍 stride=2）：跳过帧 steps=-1 / skipped=1，且不消费边沿（下一执行帧仍能取到）
         e.resync(2000.0);
         e.input_key_down("Space");
-        let p1 = e.tick_pack(2000.0, 30, 1.0, 1.0, 1.0);   // 建立节流网格
+        let p1 = e.tick_pack(2000.0, 30, 1.0, 1.0, 1.0);   // 建立刷新估计
         let _ = p1;
-        e.input_key_down("KeyW");                           // 节流窗口内按下
+        let _ = e.tick_pack(2000.0 + 16.6667, 30, 1.0, 1.0, 1.0); // 锁定整拍 stride=2
+        e.input_key_down("KeyW");                           // 整拍锁定后按下
         e.input_key_up("KeyW");                             // 产生边沿
         let mut saw_skip = false;
         let mut kept_edge = false;
-        for k in 1..10 {
-            let sk = e.tick_pack(2000.0 + k as f64 * 8.0, 30, 1.0, 1.0, 1.0);
+        for k in 2..12 {
+            let sk = e.tick_pack(2000.0 + k as f64 * 16.6667, 30, 1.0, 1.0, 1.0);
             let ak: Vec<&str> = sk.split(',').collect();
             if ak[0] == "-1" && ak[8] == "1" {
                 saw_skip = true;

@@ -718,3 +718,50 @@ v1.8.5 交付后用户反馈「apk 里太卡」。按约束不启动模拟器、
 - **回归（`tests_v186`，由 `tests_v185` 派生）**：冒烟 40/40 · 引擎专项 ALL PASS（40 项自检全过，第一幕 60.0fps）· 图层专项 ALL PASS · 内核回归 ALL OK · 子系统 ALL PASS · perf 19/19 · 打包 20/20；异步模拟探针（CPU×4）基地斜向移动 10s 691 帧，中位 16.7ms / P99 16.8ms / >33ms 慢帧 0，`syncCalls=0`、`asyncRejects=0`、无 JS 报错。
 - **APK**：`versionName 1.8.6 / versionCode 31 / 5,867,420 B / md5 15c519372b7f1aaac418ae8e02fcc11a`；aapt 校验包名 `com.lambvespers.game`、minSdk 24、targetSdk 34；`assets/index.html` 与仓库 `index.html` md5 一致 `b0c6fec7eeda29f36ac28c05df892744`（2,220,306 B）；APK 内 `liblvglcpp.so` 与仓库 jniLibs sha256 一致；`classes.dex` 含 `glUploadTexAsync / glAsyncDone / glStatus` 桥接符号。
 - **说明**：受「禁止启动 Android 模拟器」约束，没有真机实测帧率；以上为静态审查、headless 探针与宿主机 EGL 对比的综合结果。本轮改动全部针对真机特有路径（透明 WebView 重合成、移动 GPU 模板清屏/缓冲区分配、MSAA 带宽、后台线程抢占），不动玩法与协议。
+
+---
+
+## 18. v1.8.7：帧节拍对齐修复（消除高刷屏 2/3/4/5 帧交替的画面抖动）
+
+### 18.1 抖动根因（不是性能不足）
+旧内核时钟把逻辑固定步长写死为 1/60s，并用「毫秒截止时刻」做帧率上限节流。rAF 只在屏幕 vsync 拍点亮起，毫秒网格与 vsync 网格不整除时会长期错拍：
+- **144Hz 屏 + 上限 60**：接受帧间隔在 20.83ms / 13.89ms 之间反复交替，`steps` 在 0 / 2 之间摆动——1 秒平均约 60 帧，但画面是 **2:3 拍交替**，镜头/动画呈现肉眼可见的周期性抖动。
+- **90Hz 屏 + 上限 60**：22.22ms / 11.11ms 交替，`steps` 0/2 摆动。
+- **120Hz 屏 + 上限 120 或不限**：旧累加器仍按 1/60s 结算，每两帧才推进 1 步（50% 空转帧），画面节奏不均。
+- **60Hz 屏 + 上限 45**：33.33ms / 16.67ms 交替补步，抖动。
+- 结论：这是**帧节拍与屏幕刷新不对齐**造成的抖动，与渲染耗时/帧率高低无关；单纯继续减负无法消除。
+
+### 18.2 时钟重写（`rust/lvengine/src/time.rs`）
+把帧率上限从「按毫秒丢帧」改为「**屏幕刷新整数倍节拍（stride）**」：
+- **屏幕刷新估计**：每个 rAF 回调（含被跳过的）都把间隔喂进 12 槽环形缓冲；取低分位样本（过滤偶发 2×/3× 跳拍）求均值作为 `vsync_ms`（3~45ms，自适应 60/90/120/144Hz），带 0.12/0.15 非对称平滑。
+- **整拍跨度**：`stride = ceil(refresh / fpsCap - 0.04)`，限制 1..8（0.04 容差避免 120/60 算成 2.000001 → 3 拍）。`fpsCap=0` → `stride=1` 跟随刷新率。
+- **固定步长恒等于整拍周期**：`fixed = stride × vsync_ms / 1000`（clamp 1/240..0.05s）。每个执行帧固定推进 1 步（`steps=1`），逻辑步长随节拍变化但**每次推进量严格等间隔**，游戏速度保持 1× 实时（48 FPS 时每步 1/48s）。
+- **相位推进**：`phase += round(raf_delta / vsync)`（1..8 拍）；`phase >= stride` 才执行（`begin_frame` 返回 ≥1），否则返回 -1 保留上一帧画面。被跳过帧不消费输入边沿（由 tickPack/tickFast 原有语义保留）。
+- **变化/卡顿处理**：帧率上限或 stride 变化、长卡顿 ≥200ms 后 `need_accept=true` 强制接受下一帧并清相位；异常跳拍 `raw_ms > target_ms×1.6` 时按 `round(raw/target)` 补 1..max_steps 步；>200ms 长卡顿不雪球；`resync` 清相位与采样但保留已学到的刷新周期。
+
+| 屏幕 | 上限 | 旧行为 | v1.8.7 整拍 |
+| --- | --- | --- | --- |
+| 60Hz | 60 | 60，每帧 1 步 | 60 FPS，stride 1，fixed 16.667ms |
+| 60Hz | 45 | 33.3/16.7ms 交替补步 | **30 FPS**，stride 2，fixed 33.333ms |
+| 60Hz | 30 | 30，每 2 帧补 2 步 | **30 FPS**，stride 2，fixed 33.333ms |
+| 90Hz | 60 | 22.22/11.11ms 交替，0/2 步 | **45 FPS**，stride 2，fixed 22.222ms |
+| 120Hz | 60 | 60，每两帧才 1 步 | **60 FPS**，stride 2，fixed 16.667ms |
+| 120Hz | 120 / 不限 | 60（每两帧 1 步） | **120 FPS**，stride 1，fixed 8.333ms |
+| 144Hz | 60 | 20.83/13.89ms 交替 2:3 抖动 | **48 FPS**，stride 3，fixed 20.833ms |
+| 144Hz | 144 / 不限 | 60（每两帧才 1 步） | **144 FPS**，stride 1，fixed 6.944ms |
+
+### 18.3 内核与桥接配套（`drs.rs` / `engine.rs`）
+- **DRS 预算改用整拍 fixed**：`Engine::budget_ms()` = `time.fixed×1000`；`Pending` 记录 `budget_ms`，tick 结算走 `Drs::feed_budget(now, work, interval, budget_ms, active)`，不再根据旧 fpsCap 重算 16.67ms。否则 144Hz 屏 48 FPS（20.83ms 整拍）会被旧 16.67ms 预算误判为慢帧而错误降分辨率。60Hz 上限 30 时预算仍为 33.3ms（与测试一致）。
+- **info_json 新增诊断字段**：`vsyncMs / stride / pacedFps / paceChanges`；自检「固定时间步（Rust）」detail 改为「步长Hz × ≤子步 · 屏 NHz / K 拍整拍（PFPS）· 已跑 N 帧」。
+- **JS 侧（`src/engine.js`）**：`VERSION='1.8.7'`；每执行帧把 `time.fixed = res.dt`（Rust 整拍固定步长），`time.time += res.dt×steps`，保证 `g.update(time.fixed)` 步长、时间累计与实际节拍一致；`profiler.snapshot()` 携带 `vsyncMs/stride/pacedFps/paceChanges`；`#engineInfo` 改为「帧节拍：屏 144Hz → 整拍 48 FPS（每 3 拍 1 帧）」。
+- **设置面板（`src/ui.js`）**：帧率上限说明实时显示屏幕刷新与整拍结果（如「屏幕 144Hz → 整拍对齐实际 48 FPS（每 3 拍 1 帧，等间隔不抖动）」）。
+- **C++ 渲染器**：仅版本号 `LVGL_CPP_VERSION "1.8.7"` 同步，渲染行为无改动；Rust GLES 渲染器无改动。
+
+### 18.4 构建与验证（v1.8.7 / versionCode 32）
+- **版本同步**：`rust/lvengine/src/lib.rs` VERSION=1.8.7 / `version_code()`=10807；`Cargo.toml` 1.8.7；`android/app/build.gradle` versionCode 32 / versionName 1.8.7；`.github/workflows/build-apk.yml` `VERSION_NAME=1.8.7 VERSION_CODE=32`；`src/engine.js` VERSION '1.8.7'；`lvgl_cpp.cpp` `LVGL_CPP_VERSION "1.8.7"`。
+- **Rust / wasm / 原生库**：`cargo test` **137 passed**（新增 time 多刷新率/上限/长卡顿/30Hz 屏/平滑 FPS 单测）；`lvengine.wasm` **209,135 B** / sha256 `02e7f2912f3dce5d0c37959759880a1f30d87a5107f7492242eaca7787f6fe7b`；`liblvengine.so` arm64 618,752 B / armv7 442,232 B；`liblvglcpp.so` arm64 2,393,232 B / armv7 1,564,416 B（JNI 11 符号）。
+- **多刷新率节拍探针（`tests_v187/probe_pacing187.py`，用正式页内嵌 wasm 按合成 rAF 序列驱动 `tick_fast`）**：60Hz/60→60 FPS 间隔 16.667ms；60/30 与 60/45→30 FPS 间隔 33.333ms；90/60→45 FPS 间隔 22.222ms；120/60→60 FPS 间隔 16.667ms；120/120 与 120/不限→120 FPS 间隔 8.333ms；144/60→48 FPS 间隔 20.833ms；144/144 与 144/不限→144 FPS 间隔 6.944ms。**所有配置稳定段 min=max=avg（零方差）且每执行帧 steps=1**，旧的 2:3 交替/0-2 步摆动消失。
+- **回归（`tests_v187`，由 `tests_v186` 派生并更新整拍期望）**：冒烟 40/40（自检全过，第一幕 59.9fps）· 引擎内核回归 ALL OK · 子系统 ALL PASS · 引擎专项 ALL PASS · 图层专项 ALL PASS · perf 19/19 · 打包 20/20；无 JS 报错。
+- **index.html**：2,227,136 B / md5 `e4ddc29853bb965a973567daf13e5a8b`（内嵌 wasm base64 278,848 B）；仓库根目录与 `android/app/src/main/assets/index.html` 一致。
+- **APK**：`versionName 1.8.7 / versionCode 32 / 5,867,420 B / md5 6f42161b5899f5833f386f7ba8d33e78`；aapt 校验包名 `com.lambvespers.game`、minSdk 24、targetSdk 34；`assets/index.html` md5 与仓库一致 `e4ddc29853bb965a973567daf13e5a8b`。
+- **说明**：受「禁止启动 Android 模拟器」约束，没有真机实测；节拍结论来自正式 wasm 内核在 60/90/120/144Hz 合成 rAF 序列下的实测输出与 headless 回归。本轮只修帧节拍与 DRS 预算，不新增玩法、不改渲染管线。
