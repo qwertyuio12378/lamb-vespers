@@ -632,3 +632,46 @@ v1.8.4 改为「加载页先画出来，再装载游戏」：
   - `#lvEngGate` 路径：当内核不可用时 loader/gateTimer 直接隐藏加载页，引擎门 `z-index:99999` 显示在最上层（引擎专项 F 段覆盖）。
 - **回归（`tests_v184`，由 `tests_v183` 全量派生）**：冒烟 40/40（基地/第一幕 60fps、无报错）· 引擎专项 ALL PASS · 图层专项 ALL PASS（含源码常量检查）· 内核回归 ALL OK（首次运行受 headless 时序影响降档锁定断言抖动，复跑通过）· 子系统 ALL PASS · perf 19/19 · 打包 20/20（首次一项每帧调用受负载抖动，复跑通过）· 视觉等价 8/8。
 - **内核与 APK**：Rust `cargo test` 134 passed；wasm 205,173 B（sha256 `76661141974988c3bb14881154762c423d51c4d2dec56a0805fa3ce13ee5f5ce`）；APK `versionName 1.8.4 / versionCode 29 / 5,830,556 B / md5 62cec305569d0115bbe85b8f496e0ee8`，双 ABI × 双 `.so`（Rust arm64 610,176 B / armv7 436,608 B；C++ arm64 2,387,032 B / armv7 1,557,552 B），`assets/index.html` 与仓库 `index.html` md5 一致 `00d9cdd51d912fb5f14454d072107786`；aapt 校验包名 `com.lambvespers.game`、minSdk 24、targetSdk 34。
+
+## 16. v1.8.5：继续降低真机 APK 与网页端卡顿（异步纹理上传 + 原生渲染减负 + 热路径去抖）
+
+### 16.1 问题定位
+
+- **主线程同步 PNG 编码/上传**：原生 GL 路径下，分块/精灵首次进入视野时走 `toDataURL('image/png')`（444² 实测约 21ms）并同步 JNI 上传，移动时集中出现长帧；分块预热节奏过强（1200ms 全局冷却）导致预热常落后于移动，进视野瞬间仍需同步烘焙+上传。
+- **原生 GL 填充率过高**：EGL 配置 4× MSAA，Surface buffer 按屏幕物理分辨率（2400×1080 级）逐帧清屏/合成，2D 俯视角填充成本偏高，且未显式开启 vsync 交换间隔。
+- **每帧 JNI 与热路径开销**：`present()` 每帧多次查询 `glReady / glAvailable / glGeneration`；`parseColor` 反复解析同一颜色串；`NativeCtx` 属性 setter 在原生模式下也转发给真实 2D 上下文；`resolveEntity` 每帧全量扫描所有墙/矩形/圆碰撞体。
+- **HUD 透明 WebView 层每帧重绘**：`dashFill / comboFill / bossFill / applyScreenFeedback / updateNearNpc` 每帧无条件写 `style`/`textContent`，导致透明 HUD 层持续样式失效与重绘。
+
+### 16.2 改动清单
+
+1. **异步纹理上传流水线（`src/native_render.js` + `LVNativeBridge.java`）**
+   - 特性检测 `glUploadTexAsync + glAsyncDone + glAsyncFailures + glReleaseTex`，齐全才启用 `NR.asyncUpload`；旧 APK / 旧 mock 自动走原同步路径。
+   - 主线程 `canvas.toBlob('image/png')` 编码 → `FileReader` 转 base64 → `glUploadTexAsync` 返回 ticket；Java 侧 `lv-tex-upload` 单线程队列 FIFO 解码 Bitmap → 拷贝 RGBA → 调原生 GL 上传队列；JS 每帧轮询 `glAsyncDone()`，失败/超时（2000ms）/`glAsyncFailures` 增长自动重试，连续失败降级同步；队列满（返回 0）下帧重试，>=90 次降级。
+   - 纹理 ID 生命周期：版本或后端代际变化先 `glReleaseTex(id)` 原生删除旧纹理，再把 ID 放回复用池（冷却 3 帧）；`releaseCanvas` 同样先原生释放再入池；过期 `toBlob`/`FileReader` 回调按 `ver/gen/id/源画布` 四重校验丢弃，绝不把旧图回写到新纹理。
+   - `present()` 合并 JNI：`glStatus()` 一次返回 `ready | avail | gen<<3`，仅代际变化才追问 `glActiveBackend()`；`_begin` 不再每帧调 `glGeneration`；`statsJson` 增加 `asyncUploads/canAsync`。
+   - Rust `glrender.rs` 与 C++ `lvgl_cpp.cpp` 新增 `release_texture/releaseTex` + GL 队列 `release` 项（上限 64→128），Rust 导出 `nativeGlReleaseTex`；Java 桥新增 `glUploadTexAsync / glAsyncDone / glAsyncFailures / glReleaseTex / glStatus`。
+2. **原生 GL 填充率治理（`glrender.rs`、`lvgl_cpp.cpp`、`NativeGLView.java`）**
+   - EGL 配置 `EGL_SAMPLES` 4→2，`eglMakeCurrent` 成功后 `eglSwapInterval(dpy, 1)` 锁定 vsync。
+   - `NativeGLView` 新增 `applyFixedSize(holder)`：在 `surfaceCreated/surfaceChanged` 前按视图宽度约 0.5× 设置 Surface buffer 固定尺寸（下限 480 / 上限 1280 宽，等比高度），由 SurfaceFlinger 放大合成，配合 2× MSAA 显著降低每帧片段着色与 MSAA 解析填充率。
+3. **NativeCtx 与碰撞热路径（`native_render.js`、`core.js`）**
+   - `parseColor` 增加 512 项 `COLOR_CACHE`（`NAMED` 直接返回常量数组不再 slice）；`STATE_PROPS` 提到构造函数外；原生模式下属性 setter 不再转发 `_real`，新增 `P._syncReal()` 在回退到 2D 时一次性同步样式/transform/lineDash。
+   - `resolveEntity` 改用 `sgridCells` 所在格候选（按「墙→矩形→闸门→圆」两遍求解），保留 AABB 粗筛与完全相同的推出逻辑；大半径（> `SGRID_MAXPAD`）或越界自动回退全量扫描，语义等价。
+4. **分块预热重写（`src/engine.js`）**
+   - `_queueTileWarm` 取消 1200ms 全局冷却，每片只烘一块，按实测烘焙耗时自适应间隔（40/110/240/480ms），轮询异步上传画布；`_pickWarmTile` 结合 `lastCenter` 推断移动方向，优先补视野移动前方 ring1 缺失块；ring1 满后不再无限扩 ring2。
+   - 仅保留视野 + ring1 作为保留集：满额时只淘汰保留集之外的分块；无位可淘汰则不淘汰 ring1 已预热块，杜绝「淘汰-重烘」抖动（同步 mock 探针 10s 内上传从 359 次/8.54MB 降到 64 次/3.65MB）。
+   - 旧 APK 同步上传路径自动放缓预热（间隔≥650ms），避免预热在主线程制造同步编码卡顿。
+5. **文本测宽与 HUD 去抖（`render.js`、`interior.js`、`ui.js`、`combat.js`）**
+   - `textWidth` 命中缓存时不再重复写 `g.font`，8+2 处依赖副作用的 `fillText` 前补显式 `font`。
+   - `setTxt` 增加空元素 guard；闪避/Boss/连击条按量化值 + 签名缓存，仅变化时才写 style；新增 `_setVigOpacity` 对全屏遮罩 opacity 按 0.02 步进量化缓存；`updateNearNpc` 按钮文本改用 `setTxt`。
+6. **版本**：`VERSION 1.8.5 / version_code 10805`、Cargo 1.8.5、Android `versionName 1.8.5 / versionCode 30`、CI `VERSION_NAME=1.8.5 VERSION_CODE=30`；wasm、Rust/C++ 双 ABI `.so` 全部重建。
+
+### 16.3 验证结果
+
+- **Rust**：`cargo test` 134 passed；wasm 205,173 B（sha256 `267bd0590a8161d18878e3080c8efa42837ecd51a778a2460f216da7f1349ed1`）；`liblvengine.so` arm64 612,736 B / armv7 437,768 B；`liblvglcpp.so` arm64 2,390,344 B / armv7 1,561,196 B。
+- **异步上传模拟探针（Playwright，844×390 横屏 + CPU×4，新桥接口异步 mock，FIFO 14ms/张）**：
+  - 基地斜向移动 10s：689 帧，中位 16.7ms / P95 16.7ms / P99 16.8ms / 最大 33.4ms，>33ms 慢帧 0；异步上传 144 次、完成 72 张（3.69MB）、原生释放 28 次；`syncCalls=0`、`asyncRejects=0`、无 JS 报错。
+  - 第一幕移动 10s：692 帧，P99 16.8ms、慢帧 0，完成异步上传 30 张（0.79MB）。
+  - 基地向上移动 10s：687 帧，P99 16.8ms、慢帧 2（最大 50.1ms），完成异步上传 37 张（2.76MB）。
+- **旧 APK 同步兼容探针（同一场景 mock 无异步接口）**：v1.8.5 同步路径 0 次异步调用、无报错，帧率中位 16.7ms；因预热节奏放缓，10s 上传 64 次（3.65MB），未出现持续重烘抖动。
+- **回归（`tests_v185`，由 `tests_v184` 派生）**：冒烟 40/40 · 引擎专项 ALL PASS（40 项自检全过）· 图层专项 ALL PASS（首次一项 `shiftMs<8ms` 因 headless 抖动 8.1ms，复跑通过）· 内核回归 ALL OK · 子系统 ALL PASS · perf 19/19 · 打包 20/20（首次 `ch1_idle` 受时序抖动影响，复跑通过）· 视觉等价 7/8（「第一幕打包 vs 默认冻结画布」mean_abs 2.7 超阈值；同环境用 v1.8.4 基线复跑同样失败，属 headless 时序基线差异，其余 7 项全过）。
+- **APK**：`versionName 1.8.5 / versionCode 30 / 5,846,940 B / md5 fca6e6ca0c07b73ece7278b537122bbc`；aapt 校验包名 `com.lambvespers.game`、minSdk 24、targetSdk 34；`assets/index.html` 与仓库 `index.html` md5 一致 `5a678892f3b76b6e0e0d3f24336a95f5`（2,218,438 B）；classes.dex 含 `glUploadTexAsync / glAsyncDone / glAsyncFailures / glReleaseTex / glStatus` 桥接符号。

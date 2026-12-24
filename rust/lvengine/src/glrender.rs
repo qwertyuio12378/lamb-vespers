@@ -58,6 +58,7 @@ extern "C" {
     fn eglCreatePbufferSurface(dpy: EGLDisplay, cfg: EGLConfig, attribs: *const EGLint) -> EGLSurface;
     fn eglMakeCurrent(dpy: EGLDisplay, draw: EGLSurface, read: EGLSurface, ctx: EGLContext) -> EGLBoolean;
     fn eglSwapBuffers(dpy: EGLDisplay, surf: EGLSurface) -> EGLBoolean;
+    fn eglSwapInterval(dpy: EGLDisplay, interval: EGLint) -> EGLBoolean;
     fn eglDestroySurface(dpy: EGLDisplay, surf: EGLSurface) -> EGLBoolean;
     fn eglDestroyContext(dpy: EGLDisplay, ctx: EGLContext) -> EGLBoolean;
     fn eglTerminate(dpy: EGLDisplay) -> EGLBoolean;
@@ -480,6 +481,15 @@ impl GlRenderer {
             self.uploads += 1;
         }
         true
+    }
+
+    /// v1.8.5：释放纹理（异步上传换新 ID 前先删旧纹理，避免复用 ID 时闪出旧图）
+    pub fn release_texture(&mut self, id: u32) {
+        self.textures.remove(&id);
+        if let Some(name) = self.tex_names.remove(&id) {
+            unsafe { glDeleteTextures(1, &name as *const GLuint); }
+            if self.cur_tex == id { self.cur_tex = u32::MAX; }
+        }
     }
 
     fn bind_texture(&mut self, id: u32, filter: i32) -> bool {
@@ -933,7 +943,7 @@ unsafe fn choose_config(dpy: EGLDisplay, surface_bit: EGLint) -> Result<EGLConfi
             EGL_SURFACE_TYPE, surface_bit, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
             EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
             EGL_STENCIL_SIZE, 8, EGL_DEPTH_SIZE, 0,
-            EGL_SAMPLE_BUFFERS, 1, EGL_SAMPLES, 4, EGL_NONE,
+            EGL_SAMPLE_BUFFERS, 1, EGL_SAMPLES, 2, EGL_NONE,
         ],
         vec![
             EGL_SURFACE_TYPE, surface_bit, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
@@ -982,6 +992,7 @@ unsafe fn create_egl_common(surface_bit: EGLint, window: *mut c_void, pb_w: i32,
         eglTerminate(dpy);
         return Err(format!("eglMakeCurrent 失败 {}", egl_err_str()));
     }
+    let _ = eglSwapInterval(dpy, 1);
     Ok(EglCtx { dpy, surf, ctx, window, width: pb_w, height: pb_h })
 }
 
@@ -1014,6 +1025,7 @@ pub struct TexUpload {
     pub w: i32,
     pub h: i32,
     pub pixels: Vec<u8>,
+    pub release: bool,
 }
 
 struct Queue {
@@ -1118,7 +1130,8 @@ fn gl_thread(shared: Arc<(Mutex<Queue>, Condvar)>) {
             (ups, fr)
         };
         for u in uploads {
-            renderer.upload_texture(u.id, u.w, u.h, &u.pixels);
+            if u.release { renderer.release_texture(u.id); }
+            else { renderer.upload_texture(u.id, u.w, u.h, &u.pixels); }
         }
         if let Some(frame) = frame_opt {
             let t0 = Instant::now();
@@ -1200,8 +1213,22 @@ pub fn gl_upload_tex(id: u32, w: i32, h: i32, pixels: Vec<u8>) -> bool {
     let shared_opt = { hub().lock().unwrap().shared.clone() };
     if let Some(shared) = shared_opt {
         if let Ok(mut q) = shared.0.lock() {
-            if q.uploads.len() < 64 {
-                q.uploads.push(TexUpload { id, w, h, pixels });
+            if q.uploads.len() < 128 {
+                q.uploads.push(TexUpload { id, w, h, pixels, release: false });
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn gl_release_tex(id: u32) -> bool {
+    let shared_opt = { hub().lock().unwrap().shared.clone() };
+    if let Some(shared) = shared_opt {
+        if let Ok(mut q) = shared.0.lock() {
+            if !q.stop && q.uploads.len() < 128 {
+                q.uploads.push(TexUpload { id, w: 0, h: 0, pixels: Vec::new(), release: true });
+                shared.1.notify_one();
                 return true;
             }
         }

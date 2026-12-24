@@ -17,6 +17,7 @@ public class NativeGLView extends SurfaceView implements SurfaceHolder.Callback 
 
     private static final String TAG = "LVNativeGL";
     private volatile boolean destroyed = false;
+    private int fixedW = 0, fixedH = 0;
 
     public NativeGLView(Context context) {
         super(context);
@@ -31,10 +32,23 @@ public class NativeGLView extends SurfaceView implements SurfaceHolder.Callback 
         setVisibility(VISIBLE);
     }
 
+    /** v1.8.5：把原生 EGL Surface 缓冲降到逻辑分辨率约 1.4×，由 SurfaceFlinger 合成放大 —— 填充率降为原来的 ~1/4，配合 2x MSAA 大幅减负 */
+    private void applyFixedSize(SurfaceHolder holder) {
+        int vw = getWidth(), vh = getHeight();
+        if (vw < 16 || vh < 16) return;
+        int bw = Math.max(480, Math.min(1280, Math.round(vw * 0.5f)));
+        if (bw > vw) bw = vw;
+        int bh = Math.max(1, Math.round(bw * (float) vh / vw));
+        if (bw == fixedW && bh == fixedH) return;
+        fixedW = bw; fixedH = bh;
+        try { holder.setFixedSize(bw, bh); } catch (Throwable ignored) { }
+    }
+
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
         destroyed = false;
         try {
+            applyFixedSize(holder);
             boolean ok = LVNativeBridge.onGlSurfaceCreated(holder.getSurface(), Math.max(1, getWidth()), Math.max(1, getHeight()));
             setVisibility(ok ? VISIBLE : INVISIBLE);
             Log.i(TAG, "surfaceCreated " + getWidth() + "x" + getHeight() + " ok=" + ok);
@@ -48,6 +62,7 @@ public class NativeGLView extends SurfaceView implements SurfaceHolder.Callback 
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
         if (destroyed) return;
         try {
+            applyFixedSize(holder);
             LVNativeBridge.onGlSurfaceResize(Math.max(1, width), Math.max(1, height));
         } catch (Throwable t) {
             Log.e(TAG, "surfaceChanged failed", t);

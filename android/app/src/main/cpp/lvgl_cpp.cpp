@@ -660,6 +660,17 @@ public:
         return true;
     }
 
+    // v1.8.5：释放纹理（异步上传换新 ID 前先删旧纹理，避免复用 ID 时闪出旧图）
+    void releaseTexture(uint32_t id) {
+        auto it = texNames_.find(id);
+        if (it != texNames_.end()) {
+            glDeleteTextures(1, &it->second);
+            texNames_.erase(it);
+            if (curTex_ == id) curTex_ = UINT32_MAX;
+        }
+        textures_.erase(id);
+    }
+
     bool render(const PreparedFrame& frame, int sw, int sh) {
         setSurfaceSize(sw, sh);
         auto t0 = std::chrono::steady_clock::now();
@@ -1028,7 +1039,7 @@ static bool chooseConfig(EGLDisplay dpy, EGLint surfaceBit, EGLConfig& out) {
         EGL_SURFACE_TYPE, surfaceBit, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
         EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
         EGL_STENCIL_SIZE, 8, EGL_DEPTH_SIZE, 0,
-        EGL_SAMPLE_BUFFERS, 1, EGL_SAMPLES, 4, EGL_NONE
+        EGL_SAMPLE_BUFFERS, 1, EGL_SAMPLES, 2, EGL_NONE
     };
     const EGLint attrsPlain[] = {
         EGL_SURFACE_TYPE, surfaceBit, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
@@ -1081,12 +1092,13 @@ static bool createEglCommon(EglCtx& e, bool windowSurface, void* window, int pbW
         eglDestroyContext(e.dpy, e.ctx); e.ctx = EGL_NO_CONTEXT;
         eglTerminate(e.dpy); e.dpy = EGL_NO_DISPLAY; return false;
     }
+    eglSwapInterval(e.dpy, 1);
     e.width = std::max(1, pbW); e.height = std::max(1, pbH);
     return true;
 }
 
 // ------------------------------------------------------------------ multithreaded session
-struct TexUpload { uint32_t id; int w, h; std::vector<uint8_t> pixels; };
+struct TexUpload { uint32_t id; int w, h; std::vector<uint8_t> pixels; bool release = false; };
 
 struct Session {
     void* window = nullptr;
@@ -1242,7 +1254,8 @@ static void glThreadLoop(std::shared_ptr<Session> s) {
             }
         }
         for (auto& u : ups) {
-            renderer->uploadTexture(u.id, u.w, u.h, u.pixels.data(), u.pixels.size());
+            if (u.release) renderer->releaseTexture(u.id);
+            else renderer->uploadTexture(u.id, u.w, u.h, u.pixels.data(), u.pixels.size());
         }
         if (frame) {
             auto t0 = std::chrono::steady_clock::now();
@@ -1339,11 +1352,23 @@ static bool uploadTex(uint32_t id, int w, int h, const uint8_t* data, size_t len
     { std::lock_guard<std::mutex> lk(gHubMutex); s = gSession; }
     if (!s) return false;
     std::lock_guard<std::mutex> lk(s->mtx);
-    if (s->uploads.size() >= 64) return false;
+    if (s->uploads.size() >= 128) return false;
     TexUpload u;
     u.id = id; u.w = w; u.h = h;
     size_t bytes = (size_t)w * (size_t)h * 4;
     u.pixels.assign(data, data + bytes);
+    s->uploads.emplace_back(std::move(u));
+    s->cv.notify_all();
+    return true;
+}
+static bool releaseTex(uint32_t id) {
+    std::shared_ptr<Session> s;
+    { std::lock_guard<std::mutex> lk(gHubMutex); s = gSession; }
+    if (!s) return false;
+    std::lock_guard<std::mutex> lk(s->mtx);
+    if (s->stop || s->uploads.size() >= 128) return false;
+    TexUpload u;
+    u.id = id; u.release = true;
     s->uploads.emplace_back(std::move(u));
     s->cv.notify_all();
     return true;
@@ -1448,6 +1473,12 @@ Java_com_lambvespers_game_LVNativeBridge_nativeCppGlUploadTex(JNIEnv* env, jclas
     std::vector<uint8_t> buf((size_t)len);
     env->GetByteArrayRegion(pixels, 0, len, (jbyte*)buf.data());
     return lvgl::uploadTex((uint32_t)id, w, h, buf.data(), buf.size()) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_lambvespers_game_LVNativeBridge_nativeCppGlReleaseTex(JNIEnv*, jclass, jint id) {
+    if (id <= 0) return JNI_FALSE;
+    return lvgl::releaseTex((uint32_t)id) ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL

@@ -1518,6 +1518,15 @@ pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeGlUploadTe
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeGlReleaseTex<'local>(
+    _env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    id: jint,
+) -> jboolean {
+    if id > 0 && crate::glrender::gl_release_tex(id as u32) { 1 } else { 0 }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeGlFrame<'local>(
     mut env: JNIEnv<'local>,
     _cls: JClass<'local>,

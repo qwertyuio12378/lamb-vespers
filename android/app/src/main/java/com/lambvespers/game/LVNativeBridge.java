@@ -8,6 +8,8 @@ import android.webkit.JavascriptInterface;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * LVEngine Rust 原生内核的 JS 桥（v1.6.6）
@@ -55,6 +57,21 @@ public final class LVNativeBridge {
     private static int glW = 1, glH = 1;
     private static String glPreferred = "auto";
     private static String glActive = "";
+    private static int glEpoch = 0;       // v1.8.5：每次停止/切换后端自增，后台纹理任务发现过期直接丢弃
+
+    // v1.8.5：异步纹理上传队列（JS toBlob → 本队列单线程解码 PNG/Bitmap → 原生 GL 上传队列）
+    private static final class TexUploadTask {
+        final int ticket, id, w, h;
+        final String b64, backend;
+        final int epoch;
+        TexUploadTask(int ticket, int id, int w, int h, String b64, String backend, int epoch) {
+            this.ticket = ticket; this.id = id; this.w = w; this.h = h; this.b64 = b64; this.backend = backend; this.epoch = epoch;
+        }
+    }
+    private static final ArrayBlockingQueue<TexUploadTask> GL_ASYNC_Q = new ArrayBlockingQueue<TexUploadTask>(64);
+    private static final AtomicInteger GL_ASYNC_SEQ = new AtomicInteger(0);
+    private static volatile int GL_ASYNC_DONE = 0;
+    private static volatile int GL_ASYNC_FAILURES = 0;
 
     static {
         boolean ok = false;
@@ -73,6 +90,55 @@ public final class LVNativeBridge {
             cpp = false;
         }
         CPP_LOADED = cpp;
+        try {
+            Thread up = new Thread(new Runnable() {
+                @Override public void run() { asyncUploadLoop(); }
+            }, "lv-tex-upload");
+            up.setDaemon(true);
+            up.start();
+        } catch (Throwable ignored) { }
+    }
+
+    /** v1.8.5：后台纹理解码线程 —— PNG base64 → Bitmap(ARGB_8888) → RGBA 字节 → active 后端原生上传队列；单线程保持 FIFO */
+    private static void asyncUploadLoop() {
+        for (;;) {
+            TexUploadTask t;
+            try { t = GL_ASYNC_Q.take(); } catch (InterruptedException ie) { continue; }
+            boolean ok = false, stale = false;
+            try {
+                synchronized (LVNativeBridge.class) {
+                    if (t.epoch != glEpoch || !t.backend.equals(glActive)) stale = true;
+                }
+                if (!stale) {
+                    Bitmap bmp = null;
+                    try {
+                        byte[] png = Base64.decode(t.b64, Base64.DEFAULT);
+                        BitmapFactory.Options opt = new BitmapFactory.Options();
+                        opt.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                        opt.inScaled = false;
+                        opt.inPremultiplied = true;
+                        bmp = BitmapFactory.decodeByteArray(png, 0, png.length, opt);
+                        if (bmp != null) {
+                            int bw = bmp.getWidth(), bh = bmp.getHeight();
+                            if (bw > 0 && bh > 0) {
+                                if (bmp.getConfig() != Bitmap.Config.ARGB_8888) {
+                                    Bitmap conv = bmp.copy(Bitmap.Config.ARGB_8888, true);
+                                    if (conv != null) { bmp.recycle(); bmp = conv; }
+                                }
+                                byte[] px = new byte[bw * bh * 4];
+                                bmp.copyPixelsToBuffer(ByteBuffer.wrap(px).order(ByteOrder.LITTLE_ENDIAN));
+                                if ("cpp".equals(t.backend)) ok = nativeCppGlUploadTex(t.id, bw, bh, px);
+                                else if ("rust".equals(t.backend)) ok = nativeGlUploadTex(t.id, bw, bh, px);
+                            }
+                        }
+                    } finally {
+                        if (bmp != null) { try { bmp.recycle(); } catch (Throwable ignored) { } }
+                    }
+                }
+            } catch (Throwable ignored) { ok = false; }
+            if (!ok && !stale) GL_ASYNC_FAILURES++;
+            GL_ASYNC_DONE = t.ticket;
+        }
     }
 
     /** 原生库是否可用（供原生代码/日志查询） */
@@ -816,6 +882,7 @@ public final class LVNativeBridge {
     }
 
     private static synchronized void stopGlTargetLocked() {
+        glEpoch++;
         if ("cpp".equals(glActive)) {
             try { nativeCppGlSurfaceDestroyed(); } catch (Throwable ignored) { }
         } else if ("rust".equals(glActive)) {
@@ -975,6 +1042,55 @@ public final class LVNativeBridge {
         } finally {
             if (bmp != null) { try { bmp.recycle(); } catch (Throwable ignored) { } }
         }
+    }
+
+    /** v1.8.5：异步上传纹理 —— 仅入队并返回 ticket（>0）；解码与原生上传在 lv-tex-upload 线程完成，JS 用 glAsyncDone/glAsyncFailures 轮询 */
+    @JavascriptInterface
+    public int glUploadTexAsync(int id, int w, int h, String b64png) {
+        if (id <= 0 || b64png == null || b64png.isEmpty() || w <= 0 || h <= 0) return 0;
+        String backend; int epoch;
+        synchronized (LVNativeBridge.class) { backend = glActive; epoch = glEpoch; }
+        if (!"cpp".equals(backend) && !"rust".equals(backend)) return 0;
+        int ticket = GL_ASYNC_SEQ.incrementAndGet();
+        if (!GL_ASYNC_Q.offer(new TexUploadTask(ticket, id, w, h, b64png, backend, epoch))) {
+            GL_ASYNC_SEQ.decrementAndGet();
+            return 0;
+        }
+        return ticket;
+    }
+
+    /** v1.8.5：异步上传进度（已完成的最大 ticket；失败计数单独查询） */
+    @JavascriptInterface
+    public int glAsyncDone() { return GL_ASYNC_DONE; }
+
+    @JavascriptInterface
+    public int glAsyncFailures() { return GL_ASYNC_FAILURES; }
+
+    /** v1.8.5：在原生 GL 线程删除指定纹理（纹理 ID 可安全回收复用，不会闪出旧内容） */
+    @JavascriptInterface
+    public int glReleaseTex(int id) {
+        if (id <= 0) return 0;
+        String backend;
+        synchronized (LVNativeBridge.class) { backend = glActive; }
+        try {
+            if ("cpp".equals(backend)) return nativeCppGlReleaseTex(id) ? 1 : 0;
+            if ("rust".equals(backend)) return nativeGlReleaseTex(id) ? 1 : 0;
+        } catch (Throwable t) { }
+        return 0;
+    }
+
+    /** v1.8.5：每帧状态合并查询（bit0 ready · bit1 available · bits3+ generation），替代 3 次独立桥调用 */
+    @JavascriptInterface
+    public synchronized int glStatus() {
+        int ready = 0, avail = 1, gen = 0;
+        try {
+            if ("cpp".equals(glActive)) {
+                ready = nativeCppGlReady(); avail = nativeCppGlAvailable(); gen = nativeCppGlGeneration();
+            } else if ("rust".equals(glActive)) {
+                ready = nativeGlReady(); avail = nativeGlAvailable(); gen = nativeGlGeneration();
+            }
+        } catch (Throwable t) { ready = 0; }
+        return ((gen & 0x1fffffff) << 3) | ((avail != 0 ? 1 : 0) << 1) | (ready != 0 ? 1 : 0);
     }
 
     /** 提交一帧记录指令流（纯文本协议，见 src/native_render.js） */
@@ -1270,6 +1386,8 @@ public final class LVNativeBridge {
 
     private static native boolean nativeGlUploadTex(int id, int w, int h, byte[] pixels);
 
+    private static native boolean nativeGlReleaseTex(int id);
+
     private static native boolean nativeGlFrame(String frame);
 
     private static native int nativeGlReady();
@@ -1290,6 +1408,8 @@ public final class LVNativeBridge {
     static native void nativeCppGlSurfaceDestroyed();
 
     private static native boolean nativeCppGlUploadTex(int id, int w, int h, byte[] pixels);
+
+    private static native boolean nativeCppGlReleaseTex(int id);
 
     private static native boolean nativeCppGlFrame(String frame);
 
