@@ -765,3 +765,35 @@ v1.8.5 交付后用户反馈「apk 里太卡」。按约束不启动模拟器、
 - **index.html**：2,227,136 B / md5 `e4ddc29853bb965a973567daf13e5a8b`（内嵌 wasm base64 278,848 B）；仓库根目录与 `android/app/src/main/assets/index.html` 一致。
 - **APK**：`versionName 1.8.7 / versionCode 32 / 5,867,420 B / md5 6f42161b5899f5833f386f7ba8d33e78`；aapt 校验包名 `com.lambvespers.game`、minSdk 24、targetSdk 34；`assets/index.html` md5 与仓库一致 `e4ddc29853bb965a973567daf13e5a8b`。
 - **说明**：受「禁止启动 Android 模拟器」约束，没有真机实测；节拍结论来自正式 wasm 内核在 60/90/120/144Hz 合成 rAF 序列下的实测输出与 headless 回归。本轮只修帧节拍与 DRS 预算，不新增玩法、不改渲染管线。
+
+---
+
+## 19. v1.8.8：原生 GL 地图黑屏修复（开枪后坐力分块集抖动 + 首屏分块异步上传兜底）
+
+### 19.1 现象与直接根因
+APK 原生 GL 渲染路径下，**开枪后**与**刚进入游戏/切章节时**地图会整屏变黑（只剩 `#040605` 底色与 HUD），几帧~数百毫秒后恢复。根因有两条，都落在分块只读缓存 `LVEngine.layer.drawTiles` 与原生纹理异步上传的衔接处：
+
+1. **后坐力导致分块集每帧被丢弃重建（开枪后黑屏）**：
+   - `render.js` 里 `zoom = view.zoom × punchZoom`（`punchZoom = G._camZoom = 1 + 0.027×punch`，punch 上限 1.6 → 最大 +4.32%），`drawWorldBgDirect` / `drawHubStaticLayer` 把 `sc = dpr×zoom` 写进画布变换后调 `drawTiles`。
+   - 旧 `drawTiles` 判定 `Math.abs(set.sc - sc) > 1e-6` 就 `_dropTileSet` 并整组重建：开枪后 `punch` 每帧指数衰减（`exp(-8·dt)`），`sc` 每帧都在变 → **每帧丢弃全部可见分块（bg + static）并重新烘焙、重新异步上传纹理**；新纹理 pending 期间 `NativeCtx.drawImage` 直接 `return` 不产生绘制命令 → 整屏只剩底色黑。
+   - 同一原因还会让预热签名 `key|sc|ix0..` 每帧变化，反复重置预热节流、派发空闲烘焙，进一步加剧卡顿。
+2. **首屏分块异步上传空窗（刚进入游戏黑屏）**：
+   - v1.8.5 起原生纹理默认异步上传（`toBlob` → FileReader base64 → Java 后台解码 → GL 上传），单块 444² 分块 PNG 实测最大 250KB+；首次进入场景可见的 6~8 块全在 pending 时 `drawImage` 全部跳过 → 首帧到首批高清纹理就绪之间整屏黑。
+
+### 19.2 修复（`src/engine.js` / `src/native_render.js`）
+- **`drawTiles` 缩放容忍 ±6%（覆盖最大后坐力 4.32%）**：分块集只在 `key` 变化、`set.sc` 非法或 `|sc/set.sc − 1| > 0.06`（如大幅 DRS 降档 / 驾驶镜头倍率切换）时才重建；小幅缩放时保留分块，源矩形按烘焙倍率 `bs = set.sc` 计算、目标矩形按当前 `sc/tx/ty` 四舍五入，最近邻缩放贴（与 `drawWorld` 的 ±3% 容忍同一思路）。
+- **预热签名去除实时 `sc`**：`sig = key|ix0,ix1,iy0,iy1`，后坐力期间不再反复重置 `warmCount` / 重派 `_queueTileWarm`。
+- **分块附带 64×64 预览兜底纹理**：`_bakeTile` 在原生渲染激活时为每块画布维护一张 `cv.__lvPreview`（64×64、`__lvSync = true`），每次烘焙/池复用后重绘并递增 `__lvVer`；画布回收入池则保留（小纹理 16KB），池满释放时 `_releaseTileCv` 连同预览纹理一起 `releaseCanvas`（`engine.js`）。
+- **原生代理绘制兜底**：`native_render.js` `_ensureTexture` 对 `__lvSync` 画布跳过异步流水线走同步 `toDataURL + glUploadTex`；`P.drawImage` 在高清纹理返回 `-1`（编码/排队 pending）时取 `img.__lvPreview` 同步上传顶替，按原 `img.width/height` 归一化 UV 绘制并强制双线性过滤（`filter=0`，不呈马赛克块）；高清纹理就绪后下一帧自动切回高清，并 `NR.releaseCanvas(img.__lvPreview)` 回收预览纹理。
+
+### 19.3 验证（v1.8.8 / versionCode 33）
+- **版本同步**：`rust/lvengine/src/lib.rs` VERSION=1.8.8 / `version_code()`=10808；`Cargo.toml` / `Cargo.lock` 1.8.8；`android/app/build.gradle` versionCode 33 / versionName 1.8.8；`.github/workflows/build-apk.yml` `VERSION_NAME=1.8.8 VERSION_CODE=33`；`src/engine.js` VERSION '1.8.8'；`lvgl_cpp.cpp` `LVGL_CPP_VERSION "1.8.8"`。
+- **Rust / 原生库**：`cargo test` **137 passed**；`lvengine.wasm` 209,135 B / sha256 `77b06841f56eab9c92bf19e63dffeea158fe94b8d9f0723465bc0e91c541efb3`；`liblvengine.so` arm64 618,752 B / armv7 442,232 B；`liblvglcpp.so` arm64 2,393,232 B / armv7 1,564,416 B。
+- **原生 GL 黑屏专项探针（`tests_v188/probe_native_gl188.py`，mock `window.LVNative` 让正式页走真实 `NativeCtx` 记录代理路径）**：
+  - A 刚进入第一幕（高清异步上传挂起）：6 个可见分块全部生成 64² 预览并同步上传（`syncPreview=6, syncFull=0`），最近一帧 `T` 绘制指令使用 4 个 64² 预览纹理且 `filter=0`（**不再整屏黑**）；旧版 v1.8.7 同条件最近一帧 `T` 指令为空（全部被跳过）。
+  - B 放行异步上传后：6 块高清纹理 ver 全部匹配，预览纹理全部回收（`pvLeft=0`），帧内切回高清分块 id 且无 64² 预览。
+  - C 后坐力测试（`addPunch(1.6)`，zoom 实测 1.0378→1.0007）：`sameSet=true`、`tileSets=1`、`set.sc` 保持 0.6842105；此前可见的 6 个分块 cv 版本与纹理 id 全部不变（含因 zoom 变化暂时离开视野的列）；无 64² 同步上传、无旧纹理异步重传；当前可见分块仍全部绘制高清纹理。
+- **回归（`tests_v188`，由 `tests_v187` 派生）**：节拍探针 10/10；冒烟 40/40；引擎内核回归 ALL OK；子系统 ALL PASS；引擎专项 ALL PASS；图层专项 ALL PASS；perf 19/19；打包 20/20。
+- **index.html**：2,229,593 B / md5 `5edf54e6fad4708b8ec4171f8111d908`；仓库根目录与 `android/app/src/main/assets/index.html` 一致。
+- **APK**：`versionName 1.8.8 / versionCode 33 / 5,867,420 B / md5 2eb51a0e451f1f77a779c5ebacfe57a5`；aapt 校验包名 `com.lambvespers.game`、minSdk 24、targetSdk 34；`assets/index.html` md5 与仓库一致 `5edf54e6fad4708b8ec4171f8111d908`。
+- **说明**：受「禁止启动 Android 模拟器」约束，无真机实测；结论来自 mock 原生桥（真实 JS 记录代理与纹理上传状态机）探针、旧版对照与 headless 回归。本轮只修原生 GL 分块缓存/纹理上传路径，不改玩法、不动 Rust 逻辑。
