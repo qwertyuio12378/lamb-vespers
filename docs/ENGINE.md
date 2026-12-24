@@ -859,3 +859,35 @@ APK 原生 GL 渲染路径下，**开枪后**与**刚进入游戏/切章节时**
 - **回归（`tests_v1811`）**：登录探针 64/64；原生 GL 专项全过（A 首帧 6 块 256² 预览同步上传、`syncFull=0`、`asyncFull=10`、`webpBgCount=8`、256² 预览全部 `filter=0`；B 高清 6/6 就绪后切回并回收预览；C 后坐力 `zoom 1.0007→1.0378` 同一分块集、0 重烘、0 旧纹理重传）；节拍探针 10/10；冒烟 40/40（ch1 59.9fps）；引擎内核回归 ALL OK；子系统 ALL PASS；引擎专项 ALL PASS；图层专项 ALL PASS（首跑 shiftMs 8.7ms 略超 8ms 阈值，复跑 8ms 全过，属 headless 时序抖动）；perf 19/19；打包 20/20；视觉等价 8/8。
 - **index.html**：2,530,521 B / 2,410,512 chars / md5 `dd1c7acdd3d2eababbe389d0e8ab890c`；仓库根目录、`android/app/src/main/assets/index.html` 与 APK 内 `assets/index.html` 一致。
 - **APK**：`versionName 1.8.11 / versionCode 36 / 6,080,412 B / md5 210e8fb128e3430f413d7ed458542771`；aapt 校验包名 `com.lambvespers.game`、minSdk 24、targetSdk 34；未启动 Android 模拟器，按静态校验、回归探针与 mock 原生桥交付。
+
+---
+
+## 23. v1.8.12：预烘焙纹理资源包（加载页一次性下载 + 本地缓存 + 原生 GL 直传 WebP）
+
+### 23.1 背景与方案
+- **用户诉求**：v1.8.11 把运行时首帧预览提到 256² 并让背景分块走 WebP，但进入新区域仍需现场向量烘焙 + `toBlob` 编码，首帧到高清上传完成之间仍有短暂发糊；用户明确要求「一次性预烘焙、纹理做成资源包、在加载页提前下载」。
+- **构建期预烘焙**：`tools_build_respack.py` 用 Playwright 打开真实页面（与运行时相同的 `bakeHubBgRect` / `bakeChapterBgRect` / `bakeHubStaticRect` 烘焙函数，通过 `window.__lvPackBakeTile` 导出），把三张户外地图 `bg` 与基地静态层 `static` 全部切块（`tile=640 / bleed=4 / size=648`，1 px/世界单位）编码为 WebP 0.9，打成单文件二进制资源包：`LVRESPK1` 魔数 + uint32LE 清单长度 + JSON 清单 + WebP 负载；清单含版本、tile/bleed/size、每块偏移/长度/CRC32。
+- **资源包内容**（`respack/lamb-respack-v1.8.12.bin`，9,495,733 B，532 块，清单 15,397 B）：
+  - `bg` 392 块（9,025,364 B）：map1 4080×1960（7×4=28）、map4 2560×1760（4×3=12）、map7 14080×10240（22×16=352）。
+  - `static` 140 块（454,960 B）：map7 基地范围 ix 3..9 × iy 3..7 × `wallLv` 0..3（7×5×4=140）。
+  - 键格式：`bg|<mapId>|<ix>,<iy>`、`static|7|<wallLv>|<ix>,<iy>`。
+- **加载页一次性下载**（`src/respack.js` 全局 `LVResPack` + `build.py` BOOT_LOADER + `src/body.html` `lastT`）：
+  - `LVResPack.load(onProgress)` 在 chunk 0（engine + native_render + respack）执行后启动，流式 `fetch` 资源包（默认 `https://qwertyuio12378.github.io/lamb-vespers/respack/lamb-respack-v1.8.12.bin`，GitHub Pages 返回 `access-control-allow-origin: *`，APK `file://` 页面可跨域读取；支持 `?packurl=` / `window.__LVResPackURL` 覆盖、`?pack=off` 禁用）。
+  - 真实进度：启动阶段文案「正在下载预烘焙纹理资源包 XX%（已/总 MB）…」并映射到加载条 16%→35%；完成后流式 CRC32 校验写入 IndexedDB（db `lvrespack` / store `packs` / key `current`，1.5s 超时静默降级），再次启动命中缓存（`source='cache'`）不再请求网络；校验失败/断网/超时永不 reject，静默回退旧版运行时烘焙（`?pack=off` 或离线场景仍可完整游玩）。
+  - 预解码：`preloadAround(mapId, kind, wallLv, cx, cy, halfW, halfH)` 按距中心排序最多预解码 30 块（并发 4、就绪队列上限 10，`<img>`/`createImageBitmap` → 648² 离屏画布，附 256² 预览 + `__lvPackKey`）；`startChapter` / `startBase` 按出生点预取，`initUI` 在 97%→98% 阶段按存档预载入初始分块（已解锁基地→基地 bg+static；否则第一章 spawn）并 `await LVResPack.whenIdle(500)`。
+- **引擎接管（原生 GL 路径）**：
+  - `src/engine.js`：`drawTiles` opts 新增 `respack:{map,kind,wallLv}` 与 `bounds:[W,H]`；缺失分块先查 `_packKey`，命中则 `take` 就绪队列直接接管（`_adoptPackCanvas`，`tile.pack=true, ps=1.0`）或异步 `decode`（**绝不同步现场烘焙**），未命中才走旧 `_bakeTile`；预热 `_queueTileWarm` 命中资源包时走 `_requestPackTile`（45ms 节奏、去重）不再烘焙；`set.warmSig` 预热签名不变；`_bakeTile` 复用画布时清空 `cv.__lvPackKey` 防跨池残留；`stats()` 新增 `tilePacks`。
+  - `src/native_render.js`：`_ensureTexture` 异步分支在 `toBlob` 前检测 `src.__lvPackKey` → `LVResPack.b64(key)` 直接 `submitAsyncUpload`（跳过 JS 编码，原生后台线程直接上传资源包原始 WebP 字节）；同步分支同样优先用资源包 base64 调 `glUploadTex`。
+  - **越界分块裁剪**：`drawTiles` 与 `_pickWarmTile` 按 `bounds` 把可见/预热范围裁到世界内（地图外空白块既不烘焙也不解码/上传）；`render.js` 三处调用传入世界尺寸（章节 `cvBg.width×height`、HUB `LVD.HUB.WORLD.w×h`），出生点左/下越界块不再产生运行时烘焙。
+  - 非原生 Canvas2D 网页路径仍走 `drawWorld`，不使用资源包，行为不变。
+- **回退与不变式**：资源包未就绪/下载失败/`?pack=off` → `_packKey` 返回空串，自动回退 v1.8.11 运行时烘焙（256² 预览 + WebP 异步上传）；DRS 0.85~1.0、异步上传、超时重试、v1.8.8 黑屏修复、v1.8.7 帧节拍全部保留。
+
+### 23.2 验证（v1.8.12 / versionCode 37）
+- **版本同步**：`src/engine.js` VERSION=1.8.12；`src/respack.js` VERSION=1.8.12；`rust/lvengine/src/lib.rs` VERSION=1.8.12 / `version_code()`=10812；`Cargo.toml` / `Cargo.lock` 1.8.12；`android/app/build.gradle` versionCode 37 / versionName 1.8.12；workflow `VERSION_NAME=1.8.12 VERSION_CODE=37`；`lvgl_cpp.cpp` `LVGL_CPP_VERSION "1.8.12"`；登录页公告新增 v1.8.12「预烘焙纹理资源包」。
+- **Rust 单测**：`cargo test --release` 137 passed（仅版本常量更新）。
+- **原生库**：`lvengine.wasm` 209,135 B / sha256 `d5bdd214e03d2f70b2faba86528c924c25e07a0cb879057ee51d4db1faddebaa`；`liblvengine.so` arm64 618,752 B / armv7 442,232 B；`liblvglcpp.so` arm64 2,393,232 B / armv7 1,564,416 B（均重建）。
+- **资源包**：`respack/lamb-respack-v1.8.12.bin` 9,495,733 B / md5 `3c8a378741ef41070309f913c671c397`，532 块（bg 392 / static 140），生成耗时 22.7s。
+- **资源包专项探针（`tests_v1812/probe_respack1812.py`，mock `window.LVNative` 原生 GL + 本地路由资源包）**：加载页 1.5s 内完成下载/解析（ready/network/532 块/9,495,733 B）、按初始存档预解码 9 块；A 第一幕可见 4 块全部来自资源包（`tileBakes=0`，648² 异步上传 9 块全部以 `UklGR`（WebP）开头，`syncFull=0`，无分块 `toBlob` 重编码）；B 传送到新区域可见 6 块全部命中资源包（`tileBakes` 不增、仍为 0，9 块 648² WebP 直传、无整块同步/重编码）；C 刷新后命中 IndexedDB 缓存（`source=cache`，全网仅 1 次请求，版本 1.8.12，预解码 9 块）；D 进入基地 bg 6/6 + static 6/6 全部命中资源包（tileBakes=0，28 块 648² WebP 直传）；E `?pack=off` 回退运行时烘焙（`tileBakes=7, tilePacks=0`，无 JS 报错）。
+- **回归（`tests_v1812`）**：冒烟 40/40（selftest 40/40，ch1 60fps）；登录探针 64/64；原生 GL 专项（`?pack=off` 运行时烘焙路径）全过；节拍探针 10/10；引擎内核回归 ALL OK；子系统 ALL PASS；引擎专项 ALL PASS；图层专项 ALL PASS；perf 19/19；打包 20/20；视觉等价 8/8（冻结对比改为停环 + 固定出生点，消除两路径动态相位差）。
+- **index.html**：2,436,648 chars / 2,559,403 B / md5 `e7aea69f5605aa444ab3d1d8a7fd2f49`；仓库根目录、`android/app/src/main/assets/index.html` 与 APK 内 `assets/index.html` 一致。
+- **APK**：`versionName 1.8.12 / versionCode 37 / 6,080,412 B / md5 6eaa21b176b8e46141eb47018edbb52c`；aapt 校验包名 `com.lambvespers.game`、minSdk 24、targetSdk 34；未启动 Android 模拟器，按静态校验、回归探针与 mock 原生桥交付。
