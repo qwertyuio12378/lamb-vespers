@@ -1,4 +1,4 @@
-# LVEngine v1.8.2 —— 商用引擎技术文档
+# LVEngine v1.8.3 —— 商用引擎技术文档
 
 > LVEngine 是《血羔晚祷 · LAMB VESPERS》背后的**自研 2D 游戏引擎**。内核用 Rust 编写（零 unsafe 依赖、std only，Android 侧仅加 `jni` crate），经两条桥同时服务两种运行载体：
 > - **Web / WebView**：`wasm32-unknown-unknown` → `lvengine.wasm`（内嵌进 `index.html`，base64 单文件零外部请求）
@@ -371,7 +371,6 @@ ANDROID_HOME=... VERSION_NAME=1.7.0 VERSION_CODE=23 bash android/tools/build_apk
 | 1.6.2 | 性能优化第二轮：layer 增量平移（自拷贝平移 + 条带重烘，基地奔跑 11.7ms→0.3ms）；小地图节流前置 + 尺寸缓存/ResizeObserver + 合图总览 1024×757 烘焙（`drawMiniMapHub` -83%）；drawEnemy 去分配；内核版本 1.6.2/10602，导出不变；`tests_v162` 全套通过 |
 | **1.6.3** | **性能优化第三轮（APK 跨桥）：`tick_pack` / `cam_step_pack` / `input_stick_pack` + 32 位输入位掩码快照（基地每帧内核调用 20→2.0、第一幕 21.6→3.0~4.1）；JNI +3 → 129 导出（Java 桥 133 方法）；wasm 205162 B；默认帧率 60 + 旧档迁移；流畅画质跳过整屏后期层；单测 130；`tests_v163` 全套通过** |
 | **1.7.0** | **性能优化第六轮（渲染/合成）：火舌/微粒/NPC 名牌/吊挂物/室内门/改装台箭头精灵化；小地图静态地名烘焙 + 扫描线贴图 + 多类标记合批 + 0.24s 节流；触屏全组件禁用 backdrop-filter + `.fx` 隐藏；opfn base_move 448→290、ch1_idle 355→217 ops/帧；wasm 205173 B；单测 131；JNI 129；`tests_v166` 冒烟/perf/打包/引擎回归全过** |
-| **1.8.2** | **性能优化（纹理回收 + 精灵预算 LRU + 全地图空闲预热 + 音频调度）**：`native_render.js` 纹理 ID FIFO 回收池 + 文本缓存逐条 LRU 释放（`texAlloc/texReused/texFreed/texLive`）；`render.js` `_sprCache` 7.2M px 预算 LRU、敌人 6/8 相位条带合图、拾取物标签烘焙、NPC 单精灵旋转、全地图空闲预热（2600/1500 范围 + 激怒前后条带）、`prewarmDoor`；`audio.js` 100ms 调度 + 0.22s 前瞻与暂停/静音停表。原生桩剖析：base_move inRaf 15→1、ch1 战斗 inRaf 6–13→2（仅 25×11 小文字）；`tests_v182` 全套通过；wasm 205173 B / 单测 134；APK v1.8.2 versionCode 27 |
 | **1.8.1** | **修复门口卡顿（原生 GL 路径帧内大纹理上传）**：`LVEngine.layer` 多 family 只读分块（static/bg）640px 分块 + 空闲片预烘/预热 + 画布池上限淘汰；`drawWorldBgDirect` 原生路径底图分块化、基地静态层包围盒跳过、船只/玩家/室内空闲预热；外环 rim 空闲预取；横幅改 WAAPI 去强制重排。四门/7 室内/章节专项：行走 p99 16.8ms、慢帧 0、`tileInRaf=0`、`bigInRaf=0`；`tests_v181` 全套回归通过；wasm 205173 B / 单测 134；APK v1.8.1 versionCode 26 |
 | **1.8.0** | **APK 新增 C++17 多线程 GLES2 渲染后端（`liblvglcpp.so`，保留 Rust GLES 后端）**：Worker 池并行解析/几何准备 + 独立 EGL/GL 渲染线程 + 纹理上传队列 + 帧邮箱丢旧帧；JNI +10（`nativeCppGl*`），`LVNativeBridge` 双后端路由，`native_render.js` 候选回退链（auto：C++→Rust→2D；cpp/rust 手动切换），设置面板新增「APK 原生渲染」三档；宿主机 EGL 离屏对拍 C++ 与 Rust **逐像素 100% 一致**；wasm 205173 B / 单测 134，JNI Rust 139 + C++ 10；APK v1.8.0 versionCode 25（5.81 MB，含双 ABI × 双 .so）；`tests_v180` 全过 |
 
@@ -559,3 +558,34 @@ C++ 后端线程模型（lvgl_cpp.cpp，约 1650 行 C++17）：
 - **回归（`tests_v182`）**：冒烟 40/40（基地/第一幕 60fps）· 引擎专项 ALL PASS · 图层专项 ALL PASS（首轮 shiftMs 13.6ms 属 headless 抖动，复跑 7ms 通过）· 内核回归 ALL OK · 子系统专项 ALL PASS · perf 19/19 · 打包 20/20 · 视觉等价 8/8（打包 vs 默认冻结帧偶发 headless 调度抖动，2 次全过）· 全程无 JS 报错。
 - **内核与 APK**：Rust `cargo test --release` 134 passed；wasm 205,173 B（sha256 `9c307079a201ceecc7f45dee389c32f811257142768fbb786c83e0db062862d0`）；APK `versionName 1.8.2 / versionCode 27 / 5,830,556 B / md5 f8c5b102ffd90d8ee6c7a1fbe0608072`，双 ABI × 双 `.so`，`assets/index.html` md5 与仓库一致 `7193de31676518ec2eaa188a502d9c21`。
 
+
+
+---
+
+## 14. v1.8.3：修复 v1.8.2 真机卡顿与闪退（预热限流 + 纹理/显存回收补漏 + 上传失败重试）
+
+### 14.1 根因链
+
+1. **空闲预热洪峰**：v1.8.2 把空闲预热扩到全地图并去掉节奏控制，`_idleWarmNext` 一次扫描就排入上百项（当前区域 NPC 全姿态 + 名牌、拾取物全类型 + 标签、2600 内敌人当前/未来 aggro 0/1 条带、全图 `LVD.LIGHTS` 灯光色），`_idlePump` 在连续 `requestIdleCallback` 里逐个执行；`layer._queueTileWarm` 又在每次空闲片递归预烘下一块 444² 分块，无间隔无数量上限。mock 剖析（CPU×6 + 模拟 JNI 耗时）显示基地 4 秒 229 次上传 / 50MB、6 秒 281 次 / 78MB，首 3 秒出现 258ms 卡帧、每秒 7–9 帧 >33ms。
+2. **分块纹理泄漏（闪退主因）**：`layer._evictOne / _dropTileSet / _clearTiles` 把画布放进上限 10 的 `_tilePool`；池满后或切图清池时直接丢弃画布，**没有调用 `NR.releaseCanvas`**，这些 444² 分块对应的 GL 纹理 ID 永远不会被再次上传覆盖，C++/Rust 后端的 `tex_names / textures` 只增不减，长走图后显存持续上涨直至 GPU OOM / 闪退。
+3. **上传失败被当成功**：`native_render.js` `_ensureTexture` 不检查 `LVNative.glUploadTex` 返回值（Java 桥约定 0=失败），失败时仍写 `info.ver` 并计成功；C++/Rust 上传队列满（64）时也静默丢弃并回 true，导致该纹理永不重试（缺图/花屏）。
+4. **Java 上传临时内存**：`glUploadTex` 每次同时分配 `DirectByteBuffer(w*h*4)` + `byte[] px` 并二次拷贝，大纹理上传时 GC/峰值内存压力大。
+5. **缓存上限偏大**：`_SPR_MAX_PX=7.2M`（≈28.8MB）、文本缓存 280 条、glow 80 张、分块上限 static 26 / bg 36（最多 62 块 ≈49MB）。
+
+### 14.2 改动清单
+
+- **分块预热节流（`engine.js`）**：`layer` 新增全局 `_tileWarmNextT`（块间至少 **1200ms**）；每次视野签名最多预热 **2 块**（视野变化时归零 `warmCount`）；`requestIdleCallback` 兜底超时 500→1800ms；`tiles.size` 上限 `maxTiles+4`；分块默认上限回调到 static **14** / bg **18**（`render.js` 原显式 `maxTiles:26` 改为 14），最坏分块显存 49MB→≈24MB。
+- **分块纹理真正释放（`engine.js`）**：新增 `_releaseTileCv(cv)` 调 `LVNativeRender.releaseCanvas(cv)`；`_recycleTileCv` 池上限 10→8，池满丢弃时立即归还纹理 ID；`_clearTiles` 清空池前逐个释放池内画布纹理；被淘汰画布回池复用（同 canvas `__lvVer++` 覆盖同 ID 纹理），池满/切图不再泄漏。
+- **本地缓存预算收紧（`render.js` / `native_render.js`）**：`_SPR_MAX_ENTRIES 280→240`、`_SPR_MAX_PX 7.2M→4.2M`（≈16.8MB）；`glowCache` 上限 80→48；文本缓存 280→220。
+- **空闲预热瘦身与自适应留白（`render.js`）**：取消当前区域 NPC 全姿态/名牌预热、拾取物全类型预热、全图 `LVD.LIGHTS` 光晕色清扫、敌人 1500 内未来 aggro 0/1 变体；保留船只 5、玩家 10 帧、850 内室内画布、基地车/机炮/门垫、附近 1600 内敌人**当前状态**（idle 单帧 / feed 8 相 / chase·combat 6 相）、核心 12 光晕色。`_idlePump` 逐项执行，项间按耗时自适应 `max(550ms, min(3500ms, cost×16))`，每图总预算 44 项；`rIC` 超时 500→1800ms；切图时立即清空队列 / `queued` / `warmed` / `rooms` 并重置预算与节拍，防止旧地图任务残留。
+- **上传失败重试（`native_render.js` + C++ + Rust）**：`_ensureTexture` 检查 `glUploadTex` 返回值，`0/false` 视为失败：不写 `info.ver`，新分配的 ID 立即放回 `NR.freeTex` 且 `info.id=0`，下次绘制重试；Rust `gl_upload_tex` 返回 bool、JNI `nativeGlUploadTex` 队列满返回 0；C++ `lvgl::uploadTex` 返回 bool、`nativeCppGlUploadTex` 原样回传。
+- **Java 上传减负（`LVNativeBridge.java`）**：`glUploadTex` 由 `allocateDirect + copyPixelsToBuffer + get` 改为 `ByteBuffer.wrap(px).order(LITTLE_ENDIAN)` 直接接收像素，省掉每次上传的 DirectByteBuffer 分配与二次拷贝。
+- **版本**：`VERSION 1.8.3 / version_code 10803`、Cargo 1.8.3、Android `versionName 1.8.3 / versionCode 28`、CI `VERSION_NAME=1.8.3 VERSION_CODE=28`；wasm 与双 ABI Rust `.so`、双 ABI C++ `.so` 全部重建。
+
+### 14.3 验证结果
+
+- **原生桩剖析（mock `LVNative`，CPU×6 + `glUploadTex` 阻塞 `1.5+px/500000*5 ms` 模拟 JNI）**：基地进入后 6.5 秒上传 **58 次 / 原始 16.3MB**（v1.8.2 为 281 次 / 78MB）；空闲预热每 0.5 秒桶仅 1–5 次（块间 1200ms、项间 ≥550ms），稳态帧间隔中位 16.7ms / p99 33.3ms / >33ms 仅 2 帧（v1.8.2 每秒 7–9 帧）；基地分块稳定在 16 块 / 12.0MB（v1.8.2 40 块 / 30.1MB），行走 6 秒后 30 块 / 22.6MB。
+- **纹理回收专项**：池满丢弃与 `_clearTiles` 清池实测 `texFreed 0→1→22`（8 张池画布 + 分块画布全部归还 ID，池清空）；基地连续行走 12 秒 `tiles=32 / 24.1MB` 封顶、`tileEvicts=5` 画布全部回池复用、未新增未释放纹理，`tileWarms=13`（≈1 块/秒，节流生效）。
+- **上传失败重试单测**：mock `glUploadTex` 首次返回 0 → `_ensureTexture` 返回 -1、`info.id=0 / ver=-1`、ID 归还 `freeTex`；第二次返回 1 → 成功拿到纹理 ID、上传计数 2。
+- **回归（`tests_v183`）**：冒烟 40/40（基地/第一幕 60fps、无报错）· 引擎专项 ALL PASS · 图层 ALL PASS · 内核回归 ALL OK · 子系统 ALL PASS · perf 19/19 · 打包 20/20 · 视觉等价 8/8（打包 vs 默认冻结帧偶发 headless 相位差，3 次中 2 次全过）。
+- **内核与 APK**：Rust `cargo test` 134 passed；wasm 205,173 B（sha256 `3b318727a4f6eafc0beeab059cd693e179d9ed8859c1ef9eb8aae2becb12002f`）；APK `versionName 1.8.3 / versionCode 28 / 5,830,556 B / md5 4fc12714a50073f24303d02817aaa812`，双 ABI × 双 `.so`（Rust arm64 610,176 B / armv7 436,608 B；C++ arm64 2,387,032 B / armv7 1,557,552 B），`assets/index.html` md5 与仓库一致 `5b321ff1b94b8bc917154e519216234b`。

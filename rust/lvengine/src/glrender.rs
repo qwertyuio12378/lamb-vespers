@@ -1196,15 +1196,17 @@ pub fn gl_surface_destroyed() {
     if let Some(j) = join_opt { let _ = j.join(); }
 }
 
-pub fn gl_upload_tex(id: u32, w: i32, h: i32, pixels: Vec<u8>) {
+pub fn gl_upload_tex(id: u32, w: i32, h: i32, pixels: Vec<u8>) -> bool {
     let shared_opt = { hub().lock().unwrap().shared.clone() };
     if let Some(shared) = shared_opt {
         if let Ok(mut q) = shared.0.lock() {
             if q.uploads.len() < 64 {
                 q.uploads.push(TexUpload { id, w, h, pixels });
+                return true;
             }
         }
     }
+    false
 }
 
 pub fn gl_submit_frame(frame: String) -> bool {

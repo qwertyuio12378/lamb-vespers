@@ -965,10 +965,9 @@ public final class LVNativeBridge {
                 if (conv == null) return 0;
                 bmp.recycle(); bmp = conv;
             }
-            ByteBuffer buf = ByteBuffer.allocateDirect(bw * bh * 4).order(ByteOrder.LITTLE_ENDIAN);
-            bmp.copyPixelsToBuffer(buf);
+            // v1.8.3：直接包装堆数组（小端 RGBA），省掉每次上传的 DirectByteBuffer 分配与二次拷贝，降低 GC/闪退压力
             byte[] px = new byte[bw * bh * 4];
-            buf.rewind(); buf.get(px);
+            bmp.copyPixelsToBuffer(ByteBuffer.wrap(px).order(ByteOrder.LITTLE_ENDIAN));
             if ("cpp".equals(glActive)) return nativeCppGlUploadTex(id, bw, bh, px) ? 1 : 0;
             return nativeGlUploadTex(id, bw, bh, px) ? 1 : 0;
         } catch (Throwable t) {

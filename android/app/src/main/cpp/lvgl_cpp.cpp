@@ -1333,19 +1333,20 @@ static void surfaceDestroyed() {
     std::lock_guard<std::mutex> lk(gHubMutex);
     destroySessionLocked();
 }
-static void uploadTex(uint32_t id, int w, int h, const uint8_t* data, size_t len) {
-    if (w <= 0 || h <= 0 || len < (size_t)w * (size_t)h * 4) return;
+static bool uploadTex(uint32_t id, int w, int h, const uint8_t* data, size_t len) {
+    if (w <= 0 || h <= 0 || len < (size_t)w * (size_t)h * 4) return false;
     std::shared_ptr<Session> s;
     { std::lock_guard<std::mutex> lk(gHubMutex); s = gSession; }
-    if (!s) return;
+    if (!s) return false;
     std::lock_guard<std::mutex> lk(s->mtx);
-    if (s->uploads.size() >= 64) return;
+    if (s->uploads.size() >= 64) return false;
     TexUpload u;
     u.id = id; u.w = w; u.h = h;
     size_t bytes = (size_t)w * (size_t)h * 4;
     u.pixels.assign(data, data + bytes);
     s->uploads.emplace_back(std::move(u));
     s->cv.notify_all();
+    return true;
 }
 static bool submitFrame(std::string frame) {
     std::shared_ptr<Session> s;
@@ -1446,8 +1447,7 @@ Java_com_lambvespers_game_LVNativeBridge_nativeCppGlUploadTex(JNIEnv* env, jclas
     if (len < w * h * 4) return JNI_FALSE;
     std::vector<uint8_t> buf((size_t)len);
     env->GetByteArrayRegion(pixels, 0, len, (jbyte*)buf.data());
-    lvgl::uploadTex((uint32_t)id, w, h, buf.data(), buf.size());
-    return JNI_TRUE;
+    return lvgl::uploadTex((uint32_t)id, w, h, buf.data(), buf.size()) ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL

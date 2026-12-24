@@ -1511,8 +1511,7 @@ pub extern "system" fn Java_com_lambvespers_game_LVNativeBridge_nativeGlUploadTe
     match env.convert_byte_array(&pixels) {
         Ok(v) => {
             if w <= 0 || h <= 0 || v.len() < (w as usize) * (h as usize) * 4 { return 0; }
-            crate::glrender::gl_upload_tex(id as u32, w, h, v);
-            1
+            if crate::glrender::gl_upload_tex(id as u32, w, h, v) { 1 } else { 0 }
         }
         Err(_) => 0,
     }
