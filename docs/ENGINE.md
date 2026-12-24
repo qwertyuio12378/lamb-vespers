@@ -797,3 +797,26 @@ APK 原生 GL 渲染路径下，**开枪后**与**刚进入游戏/切章节时**
 - **index.html**：2,229,593 B / md5 `5edf54e6fad4708b8ec4171f8111d908`；仓库根目录与 `android/app/src/main/assets/index.html` 一致。
 - **APK**：`versionName 1.8.8 / versionCode 33 / 5,867,420 B / md5 2eb51a0e451f1f77a779c5ebacfe57a5`；aapt 校验包名 `com.lambvespers.game`、minSdk 24、targetSdk 34；`assets/index.html` md5 与仓库一致 `5edf54e6fad4708b8ec4171f8111d908`。
 - **说明**：受「禁止启动 Android 模拟器」约束，无真机实测；结论来自 mock 原生桥（真实 JS 记录代理与纹理上传状态机）探针、旧版对照与 headless 回归。本轮只修原生 GL 分块缓存/纹理上传路径，不改玩法、不动 Rust 逻辑。
+
+
+---
+
+## 20. v1.8.9：启动登录页（仿《明日之后》布局 + 自研主视觉）与登录场景
+
+### 20.1 流程与界面
+- **启动顺序**：启动加载页（`#bootScreen`）结束后先进入 `appState='login'` 的 `#login` 登录页，不再直接展示大厅；点击「点击登录游戏」（或 Enter / Space）后再按存档决定进入大厅或破晓基地（`SAVE.baseUnlocked || allChaptersCleared()` 直接 `startBase({quiet:true})`，否则 `showMenu()`）。
+- **布局**：左上盘角羊头骨 SVG Logo + 「血羔晚祷 / LAMB VESPERS」+ 版本号（`1.8.9.10809`）；右上版本号；右侧竖排「用户 / 公告 / 修复反馈 / 扫码 / 找回 / 新服预告」六个线性图标按钮；中部「感恩同行」横幅（左红点、右箭头，5.2s 自动轮播 3 条）；金色「点击登录游戏」；底部免责声明 + 健康游戏忠告 + 未成年人防沉迷通知 + 原创声明（诚实标注为独立原创、无商业版号）；右下 16+ 适龄提示。
+- **背景**：自研雨夜羊群与风衣收尸人主视觉 `assets/login_bg.jpg`（1600×720，构建时 base64 内嵌为 `__LOGIN_BG__` data URI），叠加暗角与 VHS 扫描线；所有尺寸基于旋转横屏舞台变量 `--sw/--sh`，并新增 `html.bp-compact` 规则适配 844×390 手机横屏（六项全部在视口内、与 16+ 不重叠、无页面溢出、弹窗可滚动）。
+- **功能面板**（`#loginModal > .lm-panel`，真实可用）：用户（离线账号、呼号「第七位收尸人」、存档编号 FNV 哈希 `LV-XXXX-XXXX`、进度、基地状态、版本）；公告（4 条：v1.8.9 登录页、v1.8.8 原生 GL 黑屏修复、感恩同行、四幕路线）；修复反馈（清理 `lamb_` 前缀缓存并保留存档修复、复制完整诊断文本）；扫码（内嵌真实 41×41 QR SVG 指向线上页 + 复制网址，带剪贴板/execCommand/超时回退与状态反馈）；找回（生成/解析/校验 `LVBK1.<hex>.<base64 JSON>` 备份码并恢复存档）；新服预告（按基地解锁状态给出「进入破晓基地」入口或解锁条件）。
+- **键盘与细节**：登录页弹窗打开时 Esc 仅关闭弹窗；焦点在功能按钮时不截获 Enter；`copyPlainText` 增加同步临时 textarea 回退与 320ms 超时兜底；修复 `E(id)` DOM 缓存对已断开节点不失效的问题（弹窗 `innerHTML` 替换后 `#lmStatus` 等可重新取到）。
+
+### 20.2 引擎场景
+- `scenes.define('login', { label: '登录', renderScale: 0.85, pixelBudget: 640000 })`；`scenes.sync()` 将 `appState='login'` 归一到 `login` 场景（非 gameplay，DRS 不生效，与大厅同一像素预算缩放）。
+
+### 20.3 验证（v1.8.9 / versionCode 34）
+- **版本同步**：`src/engine.js` VERSION=1.8.9；`rust/lvengine/src/lib.rs` VERSION=1.8.9 / `version_code()`=10809；`Cargo.toml` / `Cargo.lock` 1.8.9；`android/app/build.gradle` versionCode 34 / versionName 1.8.9；`.github/workflows/build-apk.yml` 1.8.9/34；`lvgl_cpp.cpp` `LVGL_CPP_VERSION "1.8.9"`。
+- **Rust / 原生库**：`cargo test` 137 passed；`lvengine.wasm` 209,135 B / sha256 `3f16d4f0712055d8d258989a515f00711b18e5152b2009a9a22baaa27a905668`；`liblvengine.so` arm64 618,752 B / armv7 442,232 B；`liblvglcpp.so` arm64 2,393,232 B / armv7 1,564,416 B。
+- **登录页探针（`tests_v189/probe_login189.py`）**：64/64 通过，覆盖启动直显登录页、版本号、内嵌背景、几何布局（1600×720 与 844×390 紧凑）、横幅轮播、六面板与关闭、备份码生成/清档/恢复、修复缓存保档、新档与基地档登录路径、Enter 登录；并修复了此前唯一失败的「复制网址有状态反馈」。
+- **回归（`tests_v189`）**：冒烟 40/40；引擎内核回归 ALL OK；子系统 ALL PASS；引擎专项 ALL PASS；图层专项 ALL PASS；perf 19/19；pack 20/20；视觉 8/8；原生 GL 专项全过；节拍探针 10/10；无 JS 报错。
+- **index.html**：2,409,461 chars / md5 `8fd8f6f03f6312727a99d4d5c217617e`；仓库根目录、`android/app/src/main/assets/index.html` 与 APK 内 `assets/index.html` 一致。
+- **APK**：`versionName 1.8.9 / versionCode 34 / 6,080,412 B`；aapt 校验包名 `com.lambvespers.game`、minSdk 24、targetSdk 34；未启动模拟器，按静态校验与回归探针交付。
