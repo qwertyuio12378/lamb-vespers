@@ -101,6 +101,8 @@ public final class LVNativeBridge {
 
     /** v1.8.5：后台纹理解码线程 —— PNG base64 → Bitmap(ARGB_8888) → RGBA 字节 → active 后端原生上传队列；单线程保持 FIFO */
     private static void asyncUploadLoop() {
+        // v1.8.6：纹理解码/上传是后台辅助工作，降到 BACKGROUND 优先级，避免与 WebView 主线程/GL 线程抢大核
+        try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND); } catch (Throwable ignored) { }
         for (;;) {
             TexUploadTask t;
             try { t = GL_ASYNC_Q.take(); } catch (InterruptedException ie) { continue; }

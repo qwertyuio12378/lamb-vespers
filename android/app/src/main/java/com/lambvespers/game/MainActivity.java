@@ -131,7 +131,8 @@ public class MainActivity extends Activity {
                 return true; // 长按不弹系统菜单、不震动
             }
         });
-        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        // v1.8.6：不再给 WebView 套 View 级 LAYER_TYPE_HARDWARE 硬件层 —— Chromium 自己已走 GPU 合成，
+        // 额外包一层会把整张透明 WebView 再拷进一张全屏 FBO，叠在 SurfaceView 上合成时白吃带宽。
 
         WebSettings s = webView.getSettings();
         s.setJavaScriptEnabled(true);

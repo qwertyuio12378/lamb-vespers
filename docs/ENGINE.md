@@ -675,3 +675,46 @@ v1.8.4 改为「加载页先画出来，再装载游戏」：
 - **旧 APK 同步兼容探针（同一场景 mock 无异步接口）**：v1.8.5 同步路径 0 次异步调用、无报错，帧率中位 16.7ms；因预热节奏放缓，10s 上传 64 次（3.65MB），未出现持续重烘抖动。
 - **回归（`tests_v185`，由 `tests_v184` 派生）**：冒烟 40/40 · 引擎专项 ALL PASS（40 项自检全过）· 图层专项 ALL PASS（首次一项 `shiftMs<8ms` 因 headless 抖动 8.1ms，复跑通过）· 内核回归 ALL OK · 子系统 ALL PASS · perf 19/19 · 打包 20/20（首次 `ch1_idle` 受时序抖动影响，复跑通过）· 视觉等价 7/8（「第一幕打包 vs 默认冻结画布」mean_abs 2.7 超阈值；同环境用 v1.8.4 基线复跑同样失败，属 headless 时序基线差异，其余 7 项全过）。
 - **APK**：`versionName 1.8.5 / versionCode 30 / 5,846,940 B / md5 fca6e6ca0c07b73ece7278b537122bbc`；aapt 校验包名 `com.lambvespers.game`、minSdk 24、targetSdk 34；`assets/index.html` 与仓库 `index.html` md5 一致 `5a678892f3b76b6e0e0d3f24336a95f5`（2,218,438 B）；classes.dex 含 `glUploadTexAsync / glAsyncDone / glAsyncFailures / glReleaseTex / glStatus` 桥接符号。
+
+## 17. v1.8.6：真机 APK 卡顿专项（透明 WebView 冻结常驻动画 + 原生 GL 批处理/去模板清屏 + 异步上传稳态化）
+
+v1.8.5 交付后用户反馈「apk 里太卡」。按约束不启动模拟器、不索要日志，采用静态审查 + headless 探针 + 宿主机 EGL 软件光栅真实帧对比定位。headless 模拟（CPU×4、异步 mock）在 v1.8.5 已是 60fps，与 APK 实际体验背离，说明瓶颈在**只在真机出现的合成/驱动开销**上，重点收敛以下四类：
+
+### 17.1 透明 WebView 覆盖层：从「每帧重合成」变为「静态 HUD」
+- **冻结原生模式下的常驻 CSS 动画**（`src/style.css` 末尾新块，`html.lv-native-gl` 限定）：`.rec-dot` / `.mini-live`（HUD 红点与雷达闪点，原 `blink 1.1s infinite` 常驻）、`.ammo-num.low b`（低弹药脉冲）、`.fire-btn.active .fire-reticle`（开火旋转准星）、`#btnTalk` 近距离/楼梯/设施呼吸、`#btnCar` 驾驶呼吸、`#btnDash.ready`（冷却完成 box-shadow 扩散 1.5s）、`.as-dot`、`.emblem-wrap::before/::after`（大厅徽章呼吸与旋转）。只停动画，静态外观保留；依赖动画显示的 `.banner.show` / `.intro-line` / `.intro-actions` 不受影响（未纳入选择器）。
+- **取消徽章伪元素 `will-change`** 与 `body.playing` 下 `#hud` 的 `backdrop-filter`，避免透明层常驻独立大图层与模糊后处理。
+- **消除每帧无意义的 body class 写入**（`src/combat.js`）：新增 `setBodyCls(name, on)` 缓存，`updateNearNpc()` 的 `near-npc / near-car / near-stair / driving` 与 `updateQuestSite()` 的 `near-site` 全部走缓存。原实现每帧调用 `classList.toggle(name, false)`，即使类已不存在 Chromium 仍会派发 attribute mutation，导致透明 WebView 每帧样式失效/整层重合成。
+- **移除 WebView 的 View 级硬件层**（`MainActivity.java`）：删掉 `webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)`。Chromium WebView 本身已 GPU 合成，外面再包一层会把整张透明 WebView 拷进全屏离屏 FBO，叠在 SurfaceView 上合成时多一次全屏带宽消耗。
+- 实测（Playwright 原生 mock，844×390 触屏）：
+  - DOM mutation 探针（3 秒，基地移动 + 开火）：总变更 **191 → 13**（每帧 1.1 → 0.1）；其中 `BODY attributes:class` **181 → 3**（仅真实状态切换）；第一幕 8（仅 engineInfo/menuClock 低频文本）。
+  - `document.getAnimations()`：基地/第一幕常驻的 `rec-dot`、`mini-live`、`npcTalkPulse` 全部归零，仅偶发一次性 `banner` / 冷却结束 `dashReady`（后者也已冻结）。
+
+### 17.2 C++17 多线程 GLES 渲染器（`android/app/src/main/cpp/lvgl_cpp.cpp`）
+- **流式 VBO**：原实现每条绘制命令都 `glBindBuffer + glBufferData` 重新分配（每帧 ~100 次）。改为每帧开始 `glBufferData(4MB, nullptr)` orphan 一次，帧内所有 draw 通过 `pushVbo()` 用 `glBufferSubData` 追加并传偏移给 `glVertexAttribPointer`；极端溢出回退 `dynVbo_` 并在下帧扩容（上限 16MB）。
+- **凸多边形填充直绘**：解析 `F`/`G` 时判定「单一子路径且所有相邻边叉积同号（允许共线）」为凸；`drawFill()` 对凸路径直接画扇形三角形，跳过「全屏模板清屏 → 模板写入 → 包围盒覆盖」整整两步 draw 与一次 clear。圆、椭圆、圆弧扇、圆角框、多边形大多命中；凹多边形与带孔复合路径仍走原模板非零环绕，输出等价。
+- **模板清屏限定 bbox**：凹/复合路径的 `glClear(GL_STENCIL_BUFFER_BIT)` 先用 scissor 限定到该图形裁剪后的屏幕包围盒（原实现按整个 clip/全屏清）。
+- **渐变 LUT 缓存**：`lastLut_` 比较 256×4 字节，相同 LUT 不重复 `glTexImage2D`。
+- **状态缓存**：`useProg()` 缓存当前 program，避免每条命令 `glUseProgram`。
+- **默认关闭 2× MSAA**：`chooseConfig()` 优先选无 MSAA 的 `attrsPlain`，采样配置仅作回退。原生缓冲已固定为约 0.5× 物理宽度再由 SurfaceFlinger 双线性放大，MSAA 边际画质收益很小，但会让 2x 颜色/模板存储与每帧混合带宽翻倍。
+- **小帧单线程解析**：`frame.size() < 32KB`（游戏帧实测 7.5–10KB、~105 ops）时不再唤醒 4 个 Worker 线程，直接在当前线程解析；解析耗时宿主机实测 0.090ms（原 2 线程 0.141ms），并减少手机上每条帧唤醒大核的调度开销与热降频。
+
+### 17.3 Rust GLES 回退渲染器（`rust/lvengine/src/glrender.rs`）
+- `choose_config()` 同步改为默认无 MSAA。
+- `draw_fill_raw()` 加入与 C++ 一致的凸子路径直绘；特别地，`R` 实心矩形经 `draw_quad_solid()` 原来也走模板清屏，现在 4 点凸路径直接一次三角形。
+- 凹/复合路径模板清屏同样用 bbox scissor 限定。
+
+### 17.4 纹理异步上传与预热稳态化
+- `src/native_render.js`：异步上传等待超时 2000ms → **5000ms**，`toBlob` 编码超时 2500ms → **5000ms**。首屏 + 预热并发时真机单线程解码队列可能 >2s 轮到某张贴图，旧超时会把正常排队误判为失败、两次后降级为同步 `toDataURL`，反而制造主线程卡顿。
+- `LVNativeBridge.java`：`lv-tex-upload` 线程启动时设 `Process.THREAD_PRIORITY_BACKGROUND`，避免后台 PNG 解码/拷贝与 WebView 主线程、GL 线程抢大核。
+- `src/engine.js`：异步路径分块预热间隔下限 40ms → **90ms**（`asyncUp` 时 `Math.max(delay, 90)`；待上传轮询回合 ≥100ms），避免移动跨块时瞬时倾泻 PNG/FileReader/解码任务；旧 APK 同步路径仍 ≥650ms。
+
+### 17.5 构建与验证（v1.8.6 / versionCode 31）
+- **版本同步**：`rust/lvengine/src/lib.rs` VERSION=1.8.6 / `version_code()`=10806（测试断言同步）；`Cargo.toml` 1.8.6；`android/app/build.gradle` versionCode 31 / versionName 1.8.6；`.github/workflows/build-apk.yml` `VERSION_NAME=1.8.6 VERSION_CODE=31`；`src/engine.js` VERSION '1.8.6'；`lvgl_cpp.cpp` `LVGL_CPP_VERSION "1.8.6"`。
+- **Rust / wasm / 原生库**：`cargo test` **134 passed**；`lvengine.wasm` 205,173 B / sha256 `cd4bf91d484dec788623e3f9179c8d2e340e9382057d40ef7edfc3b1fae7d6d6`；`liblvengine.so` arm64 614,496 B / armv7 439,320 B；`liblvglcpp.so` arm64 2,393,232 B / armv7 1,564,416 B（仅依赖系统库，JNI 符号 11 个）。
+- **C++ 宿主机 EGL 像素对比（真实录制帧 + 实际贴图，Mesa llvmpipe 软件光栅，844×390）**：
+  - 基地（105 ops / 38 贴图）：drawCalls **92 → 87**，renderMs **150.6 → 62.8ms**，与 v1.8.5 像素 mean_abs **0.019**、差值 >8 的像素占 **0.052%**。
+  - 第一幕（105 ops / 30 贴图）：drawCalls **110 → 97**，renderMs **103.2 → 35.6ms**，mean_abs **0.048**、>8 的像素占 **0.097%**（差异全部来自关闭 MSAA 的边缘像素）。
+  - 宿主机 `smoke`（矩形/凸填充/渐变/描边/纹理）与 `hole`（带孔复合路径模板）均 PASS。
+- **回归（`tests_v186`，由 `tests_v185` 派生）**：冒烟 40/40 · 引擎专项 ALL PASS（40 项自检全过，第一幕 60.0fps）· 图层专项 ALL PASS · 内核回归 ALL OK · 子系统 ALL PASS · perf 19/19 · 打包 20/20；异步模拟探针（CPU×4）基地斜向移动 10s 691 帧，中位 16.7ms / P99 16.8ms / >33ms 慢帧 0，`syncCalls=0`、`asyncRejects=0`、无 JS 报错。
+- **APK**：`versionName 1.8.6 / versionCode 31 / 5,867,420 B / md5 15c519372b7f1aaac418ae8e02fcc11a`；aapt 校验包名 `com.lambvespers.game`、minSdk 24、targetSdk 34；`assets/index.html` 与仓库 `index.html` md5 一致 `b0c6fec7eeda29f36ac28c05df892744`（2,220,306 B）；APK 内 `liblvglcpp.so` 与仓库 jniLibs sha256 一致；`classes.dex` 含 `glUploadTexAsync / glAsyncDone / glStatus` 桥接符号。
+- **说明**：受「禁止启动 Android 模拟器」约束，没有真机实测帧率；以上为静态审查、headless 探针与宿主机 EGL 对比的综合结果。本轮改动全部针对真机特有路径（透明 WebView 重合成、移动 GPU 模板清屏/缓冲区分配、MSAA 带宽、后台线程抢占），不动玩法与协议。

@@ -1,5 +1,5 @@
 // ============================================================================
-// 血羔晚祷 · LAMB VESPERS —— LVEngine v1.8.0 C++17 多线程 OpenGL ES 2.0 渲染器
+// 血羔晚祷 · LAMB VESPERS —— LVEngine v1.8.6 C++17 多线程 OpenGL ES 2.0 渲染器
 // ----------------------------------------------------------------------------
 // 与 Rust 渲染器（rust/lvengine/src/glrender.rs）并存，作为 APK 的第二条原生
 // GPU 渲染后端（默认 auto 优先选用，可在设置里切换「C++ 多线程 / Rust GLES」）。
@@ -12,7 +12,7 @@
 //   纹理队列在 GL 线程批量上传；帧/纹理邮箱均为「最新优先」，旧帧计数丢弃。
 //
 // 支持协议：S/R/F/G/K/T/C/U（与 Rust glrender.rs 完全一致）
-//   F：模板缓冲非零环绕填充（复合路径孔洞）；G：256×1 渐变 LUT（线性/径向）
+//   F：凸多边形直绘（无模板清屏）；凹/复合路径走模板非零环绕；G：256×1 渐变 LUT（线性/径向）
 //   K：描边四边形 + 圆角接头/线帽；T：纹理四边形（预乘 alpha，source-over/lighter/screen）
 //   C/U：逻辑坐标 scissor 栈
 // 宿主机（LVGL_HOST_TEST）可用同一份 GlRenderer 离屏 EGL pbuffer 做像素回归。
@@ -50,7 +50,7 @@
 #include <utility>
 #include <vector>
 
-#define LVGL_CPP_VERSION "1.8.0"
+#define LVGL_CPP_VERSION "1.8.6"
 
 namespace lvgl {
 
@@ -133,6 +133,7 @@ struct PreparedCmd {
     float clip[4] = {0, 0, 0, 0};
     float logicalW = 0.f, logicalH = 0.f;
     std::vector<float> verts;       // fill/stroke triangles (x,y)*3
+    bool convex = false;            // v1.8.6：单一凸子路径，可跳过模板缓冲直绘
     std::vector<uint8_t> lut;       // gradient 256*4 RGBA
     std::array<float, 24> texVerts{}; // 6 vertices * (x,y,u,v)
 };
@@ -194,7 +195,7 @@ static uint8_t toU8(float v) {
 
 // Build triangle fan for subpaths + bbox. Returns false if no valid subpath (>=3 pts)
 static bool buildFillGeometry(const std::vector<std::vector<std::pair<float, float>>>& subs,
-                              std::vector<float>& verts, float bbox[4]) {
+                              std::vector<float>& verts, float bbox[4], bool* convexOut = nullptr) {
     bool any = false;
     float minx = 1e30f, miny = 1e30f, maxx = -1e30f, maxy = -1e30f;
     for (const auto& sp : subs) {
@@ -209,6 +210,29 @@ static bool buildFillGeometry(const std::vector<std::vector<std::pair<float, flo
     }
     if (!any) return false;
     bbox[0] = minx; bbox[1] = miny; bbox[2] = maxx; bbox[3] = maxy;
+    if (convexOut) {
+        // v1.8.6：单子路径且所有相邻边叉积同号（允许共线）即为凸多边形；扇形三角化不会重叠，
+        // 可直接画三角形，省掉一次全屏模板清屏 + 模板写入 + 覆写包围盒。
+        bool conv = false;
+        if (subs.size() == 1 && subs[0].size() >= 3) {
+            const auto& sp = subs[0];
+            bool pos = false, neg = false;
+            const size_t n = sp.size();
+            for (size_t i = 0; i < n; ++i) {
+                const auto& a = sp[i];
+                const auto& b = sp[(i + 1) % n];
+                const auto& c = sp[(i + 2) % n];
+                double abx = (double)b.first - a.first, aby = (double)b.second - a.second;
+                double bcx = (double)c.first - b.first, bcy = (double)c.second - b.second;
+                double cr = abx * bcy - aby * bcx;
+                if (cr > 1e-4) pos = true;
+                else if (cr < -1e-4) neg = true;
+                if (pos && neg) break;
+            }
+            conv = !(pos && neg);
+        }
+        *convexOut = conv;
+    }
     size_t total = 0;
     for (const auto& sp : subs) if (sp.size() >= 3) total += (sp.size() - 2) * 6;
     verts.reserve(total);
@@ -344,7 +368,7 @@ static inline bool parseLine(const char* begin, const char* end, PreparedCmd& cm
             cmd.type = CMD_FILL;
             cmd.color[0] = r / 255.f; cmd.color[1] = g / 255.f; cmd.color[2] = b / 255.f;
             cmd.alpha = a; cmd.blend = blend;
-            if (!buildFillGeometry(subs, cmd.verts, cmd.bbox)) return false;
+            if (!buildFillGeometry(subs, cmd.verts, cmd.bbox, &cmd.convex)) return false;
             return true;
         }
         case 'G': {
@@ -383,7 +407,7 @@ static inline bool parseLine(const char* begin, const char* end, PreparedCmd& cm
             cmd.blend = blend; cmd.gtype = gtype;
             cmd.color[0] = 1.f; cmd.color[1] = 1.f; cmd.color[2] = 1.f;
             cmd.alpha = 1.f;
-            if (!buildFillGeometry(subs, cmd.verts, cmd.bbox)) return false;
+            if (!buildFillGeometry(subs, cmd.verts, cmd.bbox, &cmd.convex)) return false;
             cmd.lut.resize(256 * 4);
             for (int i = 0; i < 256; ++i) {
                 float t = (float)i / 255.f;
@@ -477,6 +501,24 @@ public:
     void parseParallel(const std::string& frame, std::vector<PreparedCmd>& out, uint32_t& opsOut,
                        float& workerMsOut) {
         auto t0 = std::chrono::steady_clock::now();
+        // v1.8.6：游戏帧通常仅 8~12KB（~115 条指令），单线程解析不到 1ms；唤醒 4 个 Worker 的调度开销
+        // 在手机上反而更高且抢大核。小帧直接在当前线程解析，大帧才走并行池。
+        if (frame.size() < 32768) {
+            out.clear();
+            uint32_t ops = 0;
+            PreparedCmd tmp;
+            const char* p = frame.data(); const char* end = p + frame.size();
+            while (p < end) {
+                const char* nl = (const char*)std::memchr(p, '\n', (size_t)(end - p));
+                const char* le = nl ? nl : end;
+                if (parseLine(p, le, tmp)) { out.emplace_back(std::move(tmp)); tmp = PreparedCmd(); ++ops; }
+                if (!nl) break; p = nl + 1;
+            }
+            opsOut = ops;
+            auto t1 = std::chrono::steady_clock::now();
+            workerMsOut = std::chrono::duration<float, std::milli>(t1 - t0).count();
+            return;
+        }
         // Collect line ranges (non-empty, trimmed)
         lineRanges_.clear();
         const char* base = frame.data();
@@ -626,6 +668,12 @@ public:
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         glGenBuffers(1, &vbo_);
+        glGenBuffers(1, &dynVbo_);
+        // v1.8.6：每帧只 orphan 一次大 VBO，帧内各 draw 用 glBufferSubData 追加（原实现每条命令 glBufferData 重新分配）
+        vboCap_ = 4u << 20;
+        glBindBuffer(GL_ARRAY_BUFFER, vbo_);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)vboCap_, nullptr, GL_STREAM_DRAW);
+        vboUsed_ = 0;
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
         glStencilMask(0xFF);
@@ -687,6 +735,8 @@ public:
         glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
         clip_ = {0.f, 0.f, logicalW_, logicalH_};
         curBlend_ = -1;
+        curProg_ = 0;
+        beginFrameVbo();
 
         for (const auto& cmd : frame.cmds) {
             switch (cmd.type) {
@@ -742,7 +792,11 @@ private:
         GLint uSize = -1, uColor = -1, uAlpha = -1, uGradType = -1, uGradP = -1, uLut = -1, uTex = -1;
     };
     Prog fillProg_, texProg_;
-    GLuint lutTex_ = 0, vbo_ = 0;
+    GLuint lutTex_ = 0, vbo_ = 0, dynVbo_ = 0;
+    size_t vboCap_ = 0, vboUsed_ = 0;
+    bool vboNeedGrow_ = false;
+    GLuint curProg_ = 0;
+    std::vector<uint8_t> lastLut_;
     std::unordered_map<uint32_t, GLuint> texNames_;
     std::unordered_map<uint32_t, TextureInfo> textures_;
     float logicalW_ = 1.f, logicalH_ = 1.f;
@@ -855,9 +909,51 @@ private:
         applyClip();
     }
 
-    void bindVbo(const float* data, size_t floats) {
+    struct VboView { GLuint buf; GLintptr offset; };
+    void useProg(const Prog& p) {
+        if (curProg_ != p.id) { glUseProgram(p.id); curProg_ = p.id; }
+    }
+    void beginFrameVbo() {
+        if (vboNeedGrow_ && vboCap_ < (16u << 20)) { vboCap_ *= 2; vboNeedGrow_ = false; }
         glBindBuffer(GL_ARRAY_BUFFER, vbo_);
-        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(floats * sizeof(float)), data, GL_STREAM_DRAW);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)vboCap_, nullptr, GL_STREAM_DRAW);
+        vboUsed_ = 0;
+    }
+    VboView pushVbo(const float* data, size_t floats) {
+        size_t bytes = floats * sizeof(float);
+        if (bytes > vboCap_ || vboUsed_ + bytes > vboCap_) {
+            // 极端溢出：退回一次性缓冲，并标记下帧扩容（正常每帧顶点数据 < 300KB，4MB 上限不会触发）
+            glBindBuffer(GL_ARRAY_BUFFER, dynVbo_);
+            glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)bytes, data, GL_STREAM_DRAW);
+            vboNeedGrow_ = true;
+            return {dynVbo_, 0};
+        }
+        size_t off = vboUsed_;
+        glBindBuffer(GL_ARRAY_BUFFER, vbo_);
+        glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)off, (GLsizeiptr)bytes, data);
+        vboUsed_ += bytes;
+        return {vbo_, (GLintptr)off};
+    }
+    void setFillPaint(const PreparedCmd& cmd, bool isGrad) {
+        if (isGrad) {
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, lutTex_);
+            // 同一渐变 LUT 不重复上传（原实现每个渐变填充每帧都 glTexImage2D 256×1）
+            if (lastLut_.size() != cmd.lut.size() || std::memcmp(lastLut_.data(), cmd.lut.data(), cmd.lut.size()) != 0) {
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 256, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, cmd.lut.data());
+                lastLut_ = cmd.lut;
+            }
+            glActiveTexture(GL_TEXTURE0);
+            glUniform1i(fillProg_.uLut, 1);
+            glUniform1f(fillProg_.uGradType, (float)cmd.gtype);
+            glUniform4f(fillProg_.uGradP, cmd.grad[0], cmd.grad[1], cmd.grad[2], cmd.grad[3]);
+            glUniform4f(fillProg_.uColor, 1.f, 1.f, 1.f, 1.f);
+            glUniform1f(fillProg_.uAlpha, 1.f);
+        } else {
+            glUniform1f(fillProg_.uGradType, 0.f);
+            glUniform4f(fillProg_.uColor, cmd.color[0], cmd.color[1], cmd.color[2], 1.f);
+            glUniform1f(fillProg_.uAlpha, cmd.alpha);
+        }
     }
 
     // solid rect fast path (R) — no stencil, direct cover quad
@@ -871,20 +967,20 @@ private:
         };
         applyClip();
         setBlend(cmd.blend);
-        glUseProgram(fillProg_.id);
+        useProg(fillProg_);
         glUniform2f(fillProg_.uSize, logicalW_, logicalH_);
         glUniform1f(fillProg_.uGradType, 0.f);
         glUniform4f(fillProg_.uColor, cmd.color[0], cmd.color[1], cmd.color[2], 1.f);
         glUniform1f(fillProg_.uAlpha, cmd.alpha);
         glEnableVertexAttribArray(0);
         glDisableVertexAttribArray(1);
-        bindVbo(verts, 12);
-        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 8, nullptr);
+        VboView v = pushVbo(verts, 12);
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 8, (const void*)(uintptr_t)v.offset);
         glDrawArrays(GL_TRIANGLES, 0, 6);
         drawCalls_++;
     }
 
-    // fill / gradient via stencil non-zero winding
+    // fill / gradient：凸单路径直绘；凹/复合路径走模板非零环绕
     void drawFill(const PreparedCmd& cmd) {
         if (cmd.verts.empty()) return;
         float r[4];
@@ -893,10 +989,19 @@ private:
         if (!isGrad && cmd.alpha <= 0.001f) return;
         applyClip();
         setBlend(cmd.blend);
-        glUseProgram(fillProg_.id);
+        useProg(fillProg_);
         glUniform2f(fillProg_.uSize, logicalW_, logicalH_);
         glEnableVertexAttribArray(0);
         glDisableVertexAttribArray(1);
+        // v1.8.6 fast path：凸多边形（圆/椭圆/矩形/圆角框等）扇形三角化无重叠，直接着色，无需模板清屏
+        if (cmd.convex) {
+            setFillPaint(cmd, isGrad);
+            VboView v = pushVbo(cmd.verts.data(), cmd.verts.size());
+            glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 8, (const void*)(uintptr_t)v.offset);
+            glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(cmd.verts.size() / 2));
+            drawCalls_++;
+            return;
+        }
         // 1) stencil pass
         glEnable(GL_STENCIL_TEST);
         glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
@@ -905,12 +1010,22 @@ private:
         glStencilOpSeparate(GL_FRONT, GL_KEEP, GL_KEEP, GL_INCR_WRAP);
         glStencilOpSeparate(GL_BACK, GL_KEEP, GL_KEEP, GL_DECR_WRAP);
         glClearStencil(0);
-        glClear(GL_STENCIL_BUFFER_BIT);
+        {
+            // v1.8.6：模板清屏只清填充 bbox 覆盖的屏幕区域（原来清整个 clip/全屏，小图形也按全屏付费）
+            float csx, csy; viewScale(csx, csy);
+            int sx0 = std::max(0, (int)std::floor(r[0] * csx) - 1);
+            int sy0 = std::max(0, (int)std::floor(r[1] * csy) - 1);
+            int sx1 = std::min(surfaceW_, (int)std::ceil(r[2] * csx) + 1);
+            int sy1 = std::min(surfaceH_, (int)std::ceil(r[3] * csy) + 1);
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(sx0, std::max(0, surfaceH_ - sy1), std::max(0, sx1 - sx0), std::max(0, sy1 - sy0));
+            glClear(GL_STENCIL_BUFFER_BIT);
+        }
         glUniform1f(fillProg_.uGradType, 0.f);
         glUniform4f(fillProg_.uColor, 0.f, 0.f, 0.f, 0.f);
         glUniform1f(fillProg_.uAlpha, 0.f);
-        bindVbo(cmd.verts.data(), cmd.verts.size());
-        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 8, nullptr);
+        VboView sv = pushVbo(cmd.verts.data(), cmd.verts.size());
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 8, (const void*)(uintptr_t)sv.offset);
         glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(cmd.verts.size() / 2));
         drawCalls_++;
         // 2) cover pass
@@ -918,27 +1033,13 @@ private:
         glStencilMask(0x00);
         glStencilFunc(GL_NOTEQUAL, 0, 0xFF);
         glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
-        if (isGrad) {
-            glActiveTexture(GL_TEXTURE1);
-            glBindTexture(GL_TEXTURE_2D, lutTex_);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 256, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, cmd.lut.data());
-            glActiveTexture(GL_TEXTURE0);
-            glUniform1i(fillProg_.uLut, 1);
-            glUniform1f(fillProg_.uGradType, (float)cmd.gtype);
-            glUniform4f(fillProg_.uGradP, cmd.grad[0], cmd.grad[1], cmd.grad[2], cmd.grad[3]);
-            glUniform4f(fillProg_.uColor, 1.f, 1.f, 1.f, 1.f);
-            glUniform1f(fillProg_.uAlpha, 1.f);
-        } else {
-            glUniform1f(fillProg_.uGradType, 0.f);
-            glUniform4f(fillProg_.uColor, cmd.color[0], cmd.color[1], cmd.color[2], 1.f);
-            glUniform1f(fillProg_.uAlpha, cmd.alpha);
-        }
+        setFillPaint(cmd, isGrad);
         float cover[12] = {
             r[0], r[1], r[2], r[1], r[0], r[3],
             r[2], r[1], r[2], r[3], r[0], r[3]
         };
-        bindVbo(cover, 12);
-        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 8, nullptr);
+        VboView cv = pushVbo(cover, 12);
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 8, (const void*)(uintptr_t)cv.offset);
         glDrawArrays(GL_TRIANGLES, 0, 6);
         drawCalls_++;
         glDisable(GL_STENCIL_TEST);
@@ -953,15 +1054,15 @@ private:
             cmd.bbox[3] < clip_[1] || cmd.bbox[1] > clip_[3]) return;
         applyClip();
         setBlend(cmd.blend);
-        glUseProgram(fillProg_.id);
+        useProg(fillProg_);
         glUniform2f(fillProg_.uSize, logicalW_, logicalH_);
         glUniform1f(fillProg_.uGradType, 0.f);
         glUniform4f(fillProg_.uColor, cmd.color[0], cmd.color[1], cmd.color[2], 1.f);
         glUniform1f(fillProg_.uAlpha, cmd.alpha);
         glEnableVertexAttribArray(0);
         glDisableVertexAttribArray(1);
-        bindVbo(cmd.verts.data(), cmd.verts.size());
-        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 8, nullptr);
+        VboView v = pushVbo(cmd.verts.data(), cmd.verts.size());
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 8, (const void*)(uintptr_t)v.offset);
         glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(cmd.verts.size() / 2));
         drawCalls_++;
     }
@@ -988,15 +1089,15 @@ private:
         if (!bindTexture(cmd.texId, cmd.filter)) return;
         applyClip();
         setBlend(cmd.blend);
-        glUseProgram(texProg_.id);
+        useProg(texProg_);
         glUniform2f(texProg_.uSize, logicalW_, logicalH_);
         glUniform1i(texProg_.uTex, 0);
         glUniform1f(texProg_.uAlpha, cmd.alpha);
         glEnableVertexAttribArray(0);
         glEnableVertexAttribArray(1);
-        bindVbo(cmd.texVerts.data(), cmd.texVerts.size());
-        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 16, (const void*)0);
-        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 16, (const void*)8);
+        VboView tv = pushVbo(cmd.texVerts.data(), cmd.texVerts.size());
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 16, (const void*)(uintptr_t)tv.offset);
+        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 16, (const void*)(uintptr_t)(tv.offset + 8));
         glDrawArrays(GL_TRIANGLES, 0, 6);
         drawCalls_++;
     }
@@ -1046,7 +1147,9 @@ static bool chooseConfig(EGLDisplay dpy, EGLint surfaceBit, EGLConfig& out) {
         EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
         EGL_STENCIL_SIZE, 8, EGL_DEPTH_SIZE, 0, EGL_NONE
     };
-    const EGLint* lists[2] = {attrsMsaa, attrsPlain};
+    // v1.8.6：默认关闭 2x MSAA —— 固定 0.5× 缓冲再由合成器双线性放大后，MSAA 的边际画质收益很小，
+    // 但 2x MSAA 会让颜色/模板存储翻倍、放大每帧模板清屏与混合带宽；真机卡顿时优先保证帧率。
+    const EGLint* lists[2] = {attrsPlain, attrsMsaa};
     for (const EGLint* attrs : lists) {
         EGLConfig cfg = nullptr;
         EGLint num = 0;

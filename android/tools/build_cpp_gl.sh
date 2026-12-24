@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-# 血羔晚祷 · LAMB VESPERS —— C++17 多线程 GLES2 渲染器构建脚本（v1.8.0）
+# 血羔晚祷 · LAMB VESPERS —— C++17 多线程 GLES2 渲染器构建脚本（v1.8.6）
 # 用 Android NDK clang++ 交叉编译 arm64-v8a / armeabi-v7a 的 liblvglcpp.so，
 # 输出到 android/app/src/main/jniLibs/<abi>/（随后 build_apk.sh 打进 APK）。
 #

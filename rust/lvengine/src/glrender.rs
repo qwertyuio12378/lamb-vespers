@@ -530,14 +530,67 @@ impl GlRenderer {
         minx = minx.max(self.clip[0]); miny = miny.max(self.clip[1]);
         maxx = maxx.min(self.clip[2]); maxy = maxy.min(self.clip[3]);
         if maxx - minx < 0.05 || maxy - miny < 0.05 { return; }
+        // v1.8.6：单凸子路径直绘，跳过全屏模板清屏 + 模板写入 + 包围盒覆盖（R 指令/圆形/圆弧/圆角框都走这条）
+        let mut convex = false;
+        if subpaths.len() == 1 && subpaths[0].len() >= 3 {
+            let sp = subpaths[0];
+            let n = sp.len();
+            let mut pos = false; let mut neg = false;
+            for i in 0..n {
+                let a = sp[i]; let b = sp[(i + 1) % n]; let c = sp[(i + 2) % n];
+                let abx = (b[0] - a[0]) as f64; let aby = (b[1] - a[1]) as f64;
+                let bcx = (c[0] - b[0]) as f64; let bcy = (c[1] - b[1]) as f64;
+                let cr = abx * bcy - aby * bcx;
+                if cr > 1e-4 { pos = true; } else if cr < -1e-4 { neg = true; }
+                if pos && neg { break; }
+            }
+            convex = !(pos && neg);
+        }
         unsafe {
             self.set_blend(blend);
             self.use_fill();
             glUniform2f(self.fill.u_size, self.logical_w, self.logical_h);
             glEnableVertexAttribArray(0);
             glDisableVertexAttribArray(1);
-            // 1) 模板写入：三角形扇做非零环绕计数
             self.apply_clip();
+            if convex {
+                if let Some(g) = grad {
+                    self.lut_buf.fill(0);
+                    let stops = &g.stops;
+                    for i in 0..256 {
+                        let t = i as f32 / 255.0;
+                        let c = sample_stops(stops, t);
+                        self.lut_buf[i * 4] = (c[0].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                        self.lut_buf[i * 4 + 1] = (c[1].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                        self.lut_buf[i * 4 + 2] = (c[2].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                        self.lut_buf[i * 4 + 3] = (c[3].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                    }
+                    glActiveTexture(GL_TEXTURE1);
+                    glBindTexture(GL_TEXTURE_2D, self.lut_tex);
+                    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA as GLint, 256, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, self.lut_buf.as_ptr() as *const c_void);
+                    glActiveTexture(GL_TEXTURE0);
+                    glUniform1i(self.fill.u_lut, 1);
+                    glUniform1f(self.fill.u_grad_type, g.gtype as f32);
+                    glUniform4f(self.fill.u_grad_p, g.p[0], g.p[1], g.p[2], g.p[3]);
+                    glUniform4f(self.fill.u_color, 1.0, 1.0, 1.0, 1.0);
+                    glUniform1f(self.fill.u_alpha, alpha);
+                } else {
+                    glUniform1f(self.fill.u_grad_type, 0.0);
+                    glUniform4f(self.fill.u_color, color[0], color[1], color[2], color[3]);
+                    glUniform1f(self.fill.u_alpha, alpha);
+                }
+                let sp = subpaths[0];
+                self.pts.clear();
+                let p0 = sp[0];
+                for i in 1..sp.len() - 1 {
+                    self.pts.extend_from_slice(&[p0[0], p0[1], sp[i][0], sp[i][1], sp[i + 1][0], sp[i + 1][1]]);
+                }
+                glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 8, self.pts.as_ptr() as *const c_void);
+                glDrawArrays(GL_TRIANGLES, 0, (self.pts.len() / 2) as GLsizei);
+                self.draw_calls += 1;
+                return;
+            }
+            // 1) 模板写入：三角形扇做非零环绕计数
             glEnable(GL_STENCIL_TEST);
             glColorMask(0, 0, 0, 0);
             glStencilMask(0xFF);
@@ -545,7 +598,17 @@ impl GlRenderer {
             glStencilOpSeparate(GL_FRONT, GL_KEEP, GL_KEEP, GL_INCR_WRAP);
             glStencilOpSeparate(GL_BACK, GL_KEEP, GL_KEEP, GL_DECR_WRAP);
             glClearStencil(0);
-            glClear(GL_STENCIL_BUFFER_BIT);
+            {
+                // v1.8.6：模板清屏限定在图形 bbox 的屏幕矩形内（小图形不再按全屏付费）
+                let (sx, sy) = self.view_scale();
+                let sx0 = ((minx * sx).floor() as i32 - 1).max(0);
+                let sy0 = ((miny * sy).floor() as i32 - 1).max(0);
+                let sx1 = ((maxx * sx).ceil() as i32 + 1).min(self.surface_w);
+                let sy1 = ((maxy * sy).ceil() as i32 + 1).min(self.surface_h);
+                glEnable(GL_SCISSOR_TEST);
+                glScissor(sx0, (self.surface_h - sy1).max(0), (sx1 - sx0).max(0), (sy1 - sy0).max(0));
+                glClear(GL_STENCIL_BUFFER_BIT);
+            }
             glUniform1f(self.fill.u_grad_type, 0.0);
             glUniform4f(self.fill.u_color, 0.0, 0.0, 0.0, 0.0);
             glUniform1f(self.fill.u_alpha, 0.0);
@@ -938,17 +1001,18 @@ fn egl_err_str() -> String {
 }
 
 unsafe fn choose_config(dpy: EGLDisplay, surface_bit: EGLint) -> Result<EGLConfig, String> {
+    // v1.8.6：默认不开 2x MSAA（固定 0.5× 缓冲再由合成器放大，MSAA 只会抬升模板清屏/混合带宽）
     let attempts = [
+        vec![
+            EGL_SURFACE_TYPE, surface_bit, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+            EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
+            EGL_STENCIL_SIZE, 8, EGL_DEPTH_SIZE, 0, EGL_NONE,
+        ],
         vec![
             EGL_SURFACE_TYPE, surface_bit, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
             EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
             EGL_STENCIL_SIZE, 8, EGL_DEPTH_SIZE, 0,
             EGL_SAMPLE_BUFFERS, 1, EGL_SAMPLES, 2, EGL_NONE,
-        ],
-        vec![
-            EGL_SURFACE_TYPE, surface_bit, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
-            EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
-            EGL_STENCIL_SIZE, 8, EGL_DEPTH_SIZE, 0, EGL_NONE,
         ],
     ];
     for attrs in attempts {
