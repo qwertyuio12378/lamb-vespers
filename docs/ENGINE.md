@@ -1,4 +1,4 @@
-# LVEngine v1.8.3 —— 商用引擎技术文档
+# LVEngine v1.8.13 —— 商用引擎技术文档
 
 > LVEngine 是《血羔晚祷 · LAMB VESPERS》背后的**自研 2D 游戏引擎**。内核用 Rust 编写（零 unsafe 依赖、std only，Android 侧仅加 `jni` crate），经两条桥同时服务两种运行载体：
 > - **Web / WebView**：`wasm32-unknown-unknown` → `lvengine.wasm`（内嵌进 `index.html`，base64 单文件零外部请求）
@@ -32,7 +32,7 @@
 | `core` | 1.0 | 模块注册表 `define/get/modules`、事件总线 `on/off/emit`（场景切换广播 `scene:change`）、`available/core/nativeKind/nativeVersion` |
 | `loop` | 1.0 | 固定时间步 1/60s（最多 4 子步，持续掉帧时自适应 2 子步）、30/45/60/120 帧率上限节流、`update → render → present` 三阶段 |
 | `time` | 1.0 | 引擎时钟 / fps / 帧号 / 帧时间统计（内核计算，JS 只读） |
-| `scenes` | 1.0 | 11 个场景（`attract / chapter / base / road / interior / paused / boat / evac3d / dead / over / boot`），`gameplay` 标记决定 DRS 是否生效 |
+| `scenes` | 1.0 | 12 个场景（`attract / login / chapter / base / road / interior / paused / boat / evac3d / dead / over / boot`），`gameplay` 标记决定 DRS 是否生效 |
 | `drs` | 1.2 | 动态分辨率状态机：30 帧窗口三判据（工时 / 帧间隔 / 掉帧）→ −0.08 或 +0.04，冷却与退避 |
 | `renderer` | 1.0 | 双后端合成（WebGL 胶片后期 / Canvas2D+CSS 后期），`auto` 按设备探测与学习记忆选择；v1.6.3 画质「流畅」（`fxLevel=0`）时 2D 合成跳过每帧整屏胶片后期层（保留受伤/酸液反馈） |
 | `profiler` | 1.0 | 分阶段 EMA 耗时、最近 180 帧遥测（avg/p95/p99/1%low/hitch）、性能浮层 `overlay(true)` |
@@ -372,6 +372,7 @@ ANDROID_HOME=... VERSION_NAME=1.7.0 VERSION_CODE=23 bash android/tools/build_apk
 | **1.6.3** | **性能优化第三轮（APK 跨桥）：`tick_pack` / `cam_step_pack` / `input_stick_pack` + 32 位输入位掩码快照（基地每帧内核调用 20→2.0、第一幕 21.6→3.0~4.1）；JNI +3 → 129 导出（Java 桥 133 方法）；wasm 205162 B；默认帧率 60 + 旧档迁移；流畅画质跳过整屏后期层；单测 130；`tests_v163` 全套通过** |
 | **1.7.0** | **性能优化第六轮（渲染/合成）：火舌/微粒/NPC 名牌/吊挂物/室内门/改装台箭头精灵化；小地图静态地名烘焙 + 扫描线贴图 + 多类标记合批 + 0.24s 节流；触屏全组件禁用 backdrop-filter + `.fx` 隐藏；opfn base_move 448→290、ch1_idle 355→217 ops/帧；wasm 205173 B；单测 131；JNI 129；`tests_v166` 冒烟/perf/打包/引擎回归全过** |
 | **1.8.1** | **修复门口卡顿（原生 GL 路径帧内大纹理上传）**：`LVEngine.layer` 多 family 只读分块（static/bg）640px 分块 + 空闲片预烘/预热 + 画布池上限淘汰；`drawWorldBgDirect` 原生路径底图分块化、基地静态层包围盒跳过、船只/玩家/室内空闲预热；外环 rim 空闲预取；横幅改 WAAPI 去强制重排。四门/7 室内/章节专项：行走 p99 16.8ms、慢帧 0、`tileInRaf=0`、`bigInRaf=0`；`tests_v181` 全套回归通过；wasm 205173 B / 单测 134；APK v1.8.1 versionCode 26 |
+| **1.8.12** | **预烘焙纹理资源包（加载页一次性下载 + IndexedDB 缓存 + 原生 GL 直传 WebP + 越界分块裁剪）**：532 块 648² WebP / 9.5MB 单文件资源包；加载页真实进度 16%→35%；`tileBakes=0`、`tilePacks>0`；`?pack=off` 自动回退运行时烘焙；`tests_v1812` 全量通过；APK v1.8.12 versionCode 37 |
 | **1.8.0** | **APK 新增 C++17 多线程 GLES2 渲染后端（`liblvglcpp.so`，保留 Rust GLES 后端）**：Worker 池并行解析/几何准备 + 独立 EGL/GL 渲染线程 + 纹理上传队列 + 帧邮箱丢旧帧；JNI +10（`nativeCppGl*`），`LVNativeBridge` 双后端路由，`native_render.js` 候选回退链（auto：C++→Rust→2D；cpp/rust 手动切换），设置面板新增「APK 原生渲染」三档；宿主机 EGL 离屏对拍 C++ 与 Rust **逐像素 100% 一致**；wasm 205173 B / 单测 134，JNI Rust 139 + C++ 10；APK v1.8.0 versionCode 25（5.81 MB，含双 ABI × 双 .so）；`tests_v180` 全过 |
 
 ## 9. 商用与兼容说明
@@ -766,8 +767,6 @@ v1.8.5 交付后用户反馈「apk 里太卡」。按约束不启动模拟器、
 - **APK**：`versionName 1.8.7 / versionCode 32 / 5,867,420 B / md5 6f42161b5899f5833f386f7ba8d33e78`；aapt 校验包名 `com.lambvespers.game`、minSdk 24、targetSdk 34；`assets/index.html` md5 与仓库一致 `e4ddc29853bb965a973567daf13e5a8b`。
 - **说明**：受「禁止启动 Android 模拟器」约束，没有真机实测；节拍结论来自正式 wasm 内核在 60/90/120/144Hz 合成 rAF 序列下的实测输出与 headless 回归。本轮只修帧节拍与 DRS 预算，不新增玩法、不改渲染管线。
 
----
-
 ## 19. v1.8.8：原生 GL 地图黑屏修复（开枪后坐力分块集抖动 + 首屏分块异步上传兜底）
 
 ### 19.1 现象与直接根因
@@ -801,25 +800,21 @@ APK 原生 GL 渲染路径下，**开枪后**与**刚进入游戏/切章节时**
 
 ---
 
-## 20. v1.8.9：启动登录页（仿《明日之后》布局 + 自研主视觉）与登录场景
+## 20. v1.8.9：启动登录页与登录场景
 
-### 20.1 流程与界面
-- **启动顺序**：启动加载页（`#bootScreen`）结束后先进入 `appState='login'` 的 `#login` 登录页，不再直接展示大厅；点击「点击登录游戏」（或 Enter / Space）后再按存档决定进入大厅或破晓基地（`SAVE.baseUnlocked || allChaptersCleared()` 直接 `startBase({quiet:true})`，否则 `showMenu()`）。
-- **布局**：左上盘角羊头骨 SVG Logo + 「血羔晚祷 / LAMB VESPERS」+ 版本号（`1.8.9.10809`）；右上版本号；右侧竖排「用户 / 公告 / 修复反馈 / 扫码 / 找回 / 新服预告」六个线性图标按钮；中部「感恩同行」横幅（左红点、右箭头，5.2s 自动轮播 3 条）；金色「点击登录游戏」；底部免责声明 + 健康游戏忠告 + 未成年人防沉迷通知 + 原创声明（诚实标注为独立原创、无商业版号）；右下 16+ 适龄提示。
-- **背景**：自研雨夜羊群与风衣收尸人主视觉 `assets/login_bg.jpg`（1600×720，构建时 base64 内嵌为 `__LOGIN_BG__` data URI），叠加暗角与 VHS 扫描线；所有尺寸基于旋转横屏舞台变量 `--sw/--sh`，并新增 `html.bp-compact` 规则适配 844×390 手机横屏（六项全部在视口内、与 16+ 不重叠、无页面溢出、弹窗可滚动）。
-- **功能面板**（`#loginModal > .lm-panel`，真实可用）：用户（离线账号、呼号「第七位收尸人」、存档编号 FNV 哈希 `LV-XXXX-XXXX`、进度、基地状态、版本）；公告（4 条：v1.8.9 登录页、v1.8.8 原生 GL 黑屏修复、感恩同行、四幕路线）；修复反馈（清理 `lamb_` 前缀缓存并保留存档修复、复制完整诊断文本）；扫码（内嵌真实 41×41 QR SVG 指向线上页 + 复制网址，带剪贴板/execCommand/超时回退与状态反馈）；找回（生成/解析/校验 `LVBK1.<hex>.<base64 JSON>` 备份码并恢复存档）；新服预告（按基地解锁状态给出「进入破晓基地」入口或解锁条件）。
-- **键盘与细节**：登录页弹窗打开时 Esc 仅关闭弹窗；焦点在功能按钮时不截获 Enter；`copyPlainText` 增加同步临时 textarea 回退与 320ms 超时兜底；修复 `E(id)` DOM 缓存对已断开节点不失效的问题（弹窗 `innerHTML` 替换后 `#lmStatus` 等可重新取到）。
+### 20.1 启动流程与登录页
+- 启动加载页（`#bootScreen`）结束后统一进入 `appState='login'` 的登录页 `#login`（`hideAllOverlays(); showOnly('login')`），点击「点击登录游戏」（或 Enter / Space）后按存档决定进入大厅或破晓基地；已解锁基地 / 四幕全通存档会先自愈再在登录后直接 `startBase({quiet:true})`。
+- 布局仿《明日之后》登录页：左上 SVG 盘角羊头 Logo + 标题 + 版本号 `1.8.9.10809`；右上版本号；右侧竖排「用户 / 公告 / 修复反馈 / 扫码 / 找回 / 新服预告」六项；中部「感恩同行」横幅（3 条 5.2s 轮播）；金色「点击登录游戏」；底部免责声明 + 健康游戏忠告/防沉迷/著作权/原创声明；右下 16+ 适龄提示。所有尺寸用旋转舞台变量 `--sw/--sh`，新增 `html.bp-compact` 适配 844×390。
+- 背景为自研主视觉 `assets/login_bg.jpg`（1600×720，构建内嵌 data URI 占位符 `__LOGIN_BG__`），叠加暗角与 VHS 扫描线；扫码面板使用真实 QR SVG（`assets/login_qr.svg` → `__LOGIN_QR__`，指向线上页）。
+- 六个功能项均为真实功能：用户（离线账号/存档编号/进度/基地状态/版本）、公告（4 条）、修复反馈（清理缓存并修复 + 复制完整诊断）、扫码（真实二维码 + 复制网址）、找回（`LVBK1.<hex>.<base64>` 本地备份码生成/校验/恢复）、新服预告（基地入口/解锁条件）。
+- 复制能力 `copyPlainText(text, textarea)` 支持 Clipboard API、execCommand 同步回退与 320ms 超时兜底；`E(id)` DOM 缓存增加 `isConnected` 校验，避免弹窗 `innerHTML` 替换后仍引用已断开的 `#lmStatus`。
+- 调试接口：`LV_DEBUG.login()/loginEnter()/loginPanel(kind)/closeLoginPanel()/loginState()`；`bootReport()` 增加 `loginHidden`。
 
-### 20.2 引擎场景
-- `scenes.define('login', { label: '登录', renderScale: 0.85, pixelBudget: 640000 })`；`scenes.sync()` 将 `appState='login'` 归一到 `login` 场景（非 gameplay，DRS 不生效，与大厅同一像素预算缩放）。
-
-### 20.3 验证（v1.8.9 / versionCode 34）
-- **版本同步**：`src/engine.js` VERSION=1.8.9；`rust/lvengine/src/lib.rs` VERSION=1.8.9 / `version_code()`=10809；`Cargo.toml` / `Cargo.lock` 1.8.9；`android/app/build.gradle` versionCode 34 / versionName 1.8.9；`.github/workflows/build-apk.yml` 1.8.9/34；`lvgl_cpp.cpp` `LVGL_CPP_VERSION "1.8.9"`。
-- **Rust / 原生库**：`cargo test` 137 passed；`lvengine.wasm` 209,135 B / sha256 `3f16d4f0712055d8d258989a515f00711b18e5152b2009a9a22baaa27a905668`；`liblvengine.so` arm64 618,752 B / armv7 442,232 B；`liblvglcpp.so` arm64 2,393,232 B / armv7 1,564,416 B。
-- **登录页探针（`tests_v189/probe_login189.py`）**：64/64 通过，覆盖启动直显登录页、版本号、内嵌背景、几何布局（1600×720 与 844×390 紧凑）、横幅轮播、六面板与关闭、备份码生成/清档/恢复、修复缓存保档、新档与基地档登录路径、Enter 登录；并修复了此前唯一失败的「复制网址有状态反馈」。
-- **回归（`tests_v189`）**：冒烟 40/40；引擎内核回归 ALL OK；子系统 ALL PASS；引擎专项 ALL PASS；图层专项 ALL PASS；perf 19/19；pack 20/20；视觉 8/8；原生 GL 专项全过；节拍探针 10/10；无 JS 报错。
-- **index.html**：2,409,461 chars / md5 `8fd8f6f03f6312727a99d4d5c217617e`；仓库根目录、`android/app/src/main/assets/index.html` 与 APK 内 `assets/index.html` 一致。
-- **APK**：`versionName 1.8.9 / versionCode 34 / 6,080,412 B`；aapt 校验包名 `com.lambvespers.game`、minSdk 24、targetSdk 34；未启动模拟器，按静态校验与回归探针交付。
+### 20.2 场景与验证
+- `scenes.define('login', { label: '登录', renderScale: 0.85, pixelBudget: 640000 })`，`scenes.sync()` 将 `appState='login'` 归一到 `login`（非 gameplay，DRS 不生效）。
+- 版本同步：`src/engine.js` VERSION=1.8.9；`rust/lvengine/src/lib.rs` VERSION=1.8.9 / version_code 10809；`Cargo.toml` / `Cargo.lock` 1.8.9；`android/app/build.gradle` versionCode 34 / versionName 1.8.9；workflow 1.8.9/34；`lvgl_cpp.cpp` 1.8.9。
+- 验证：Rust 137 passed；wasm 209,135 B / sha256 `3f16d4f0712055d8d258989a515f00711b18e5152b2009a9a22baaa27a905668`；`tests_v189/probe_login189.py` 64/64；冒烟 40/40；内核回归/子系统/引擎/图层/perf 19/19/pack 20/20/视觉 8/8/原生 GL 全过/节拍 10/10。
+- index.html 2,409,461 chars / md5 `8fd8f6f03f6312727a99d4d5c217617e`；APK v1.8.9 versionCode 34 / 6,080,412 B；未启动 Android 模拟器，按静态校验与回归探针交付。
 
 ---
 
@@ -926,3 +921,40 @@ APK 原生 GL 渲染路径下，**开枪后**与**刚进入游戏/切章节时**
 - **回归（`tests_v1813`）**：冒烟 40/40（selftest 40/40，第一幕 59.9fps）；登录 64/64；原生 GL mock 全过；节拍 10/10；引擎内核回归 ALL OK；子系统 ALL PASS；引擎专项 ALL PASS；图层 ALL PASS；perf 19/19；打包 20/20；视觉 8/8。
 - **index.html**：15,223,396 B / md5 `fb39650a0145827f3422e22a23bac6d4`；仓库根目录、`android/app/src/main/assets/index.html` 与 APK 内 `assets/index.html` 三者 md5 一致。
 - **APK**：`versionName 1.8.13 / versionCode 38 / 15,386,524 B / md5 86e649b39b1ac0bac424392960cd912b`；aapt 校验包名 `com.lambvespers.game`、minSdk 24、targetSdk 34；未启动 Android 模拟器，按静态校验、离线无网络加载探针与 mock 原生桥交付。
+
+
+---
+
+## 25. v2.0.0：全部地图重制为无缝大地图（全手工布局 + 全手工素材）
+
+### 25.1 目标与范围
+- 按用户要求「地图不要程序化生成 / 全部地图，布局也要重设计，素材自己做，做成明日之后的那个无缝大地图」，把外环荒野从早期零散程序化区域整体重制为 **10 个手工设计子分区**，全部地形、道路、田块、水系、建筑与景观均由手写坐标与手绘矢量素材构成，不使用随机生成布局。
+- 保持既有主线四幕、基地合图、旧城街景、碰撞规则、无缝步行/驾驶切换与全部引擎子系统不变；旧 `RIM14–17` 道具与旧 `RIM16` 商业街（motel / diner / garage 一排建筑与旧主干道 y≈3939）完整保留并纳入新路网。
+
+### 25.2 手工外环布局（`src/world.js` `v2.0.0 无缝大地图重制` 块）
+- **固定地形分区 `rimBiomeAt`**（10 区，坐标硬编码）：
+  - 北带：松涛林场「n_forest」/ 北岭采石场「n_quarry」/ 牧铃谷「n_valley」/ 松岭北坡「n_ridge」
+  - 西带：西岭农场「w_farm」/ 盐风风车岭「w_ridge」/ 盐风湿地「w_marsh」
+  - 东带：东丘松林「e_woods」/ 落日镇「e_town」
+  - 南带：沉船海岸「s_shore」
+- **地形着色 `rimTerrainRGB`**：双正弦平滑过渡 + 分带基色，去除硬拼接色块；乡间道路网 `OPEN_ROADS`（手写折线/宽度）、田块 `OPEN_FIELDS`、水塘/沼泽 `OPEN_PONDS`、潮池 `OPEN_TIDE_POOLS`、盐田 `OPEN_SALT` 均为固定坐标表。
+- **手工建筑/圆形道具**：`OPEN_EXTRA_RECTS` / `OPEN_EXTRA_CIRCLES` 经 `openInstallSites()` 注入 `HUB.RIM_DATA`、`RECT_PROPS`、`CIRCLE_PROPS`（带 `_openV2` 标记），支持碰撞、瞄准遮挡与小地图。
+- **手工美术绘制 Pass**：`openTree / openTreePass / openField / openFieldsPass / openPond / openMarshAndPonds / openSaltPass / openQuarryPass / openLotsPass / openDriveInPass / openShorePass / openTownDecor / openRegionLabels / openGroundPass / openOverPass`；重写 `rimLandmarks` 与 `rimPaintTile`，所有外环地块按固定布局绘制。
+- **重点区域改版**：
+  - 盐田 `openSaltPass`：卤水改灰绿偏暖三层渐变，盐壳改为沿池边不规则多边形 + 裂纹，增加夯土外堤、木桩、盐堆、耙纹、带板缝木栈道。
+  - 北岭采石场 `openQuarryPass`：阶地加层理阴影、断口裂纹、碎石与岩层；新增西侧之字下山坡道、3 个阶地积水坑、旧挖掘机、坑沿警戒桩（与原有东侧坡道、中央积水、浮台、巨石、传送带组合）。
+  - 落日镇旧城整合：在旧 `RIM16` 商业街与旧主干道（y≈3939）之外新增北街 y=3280、南街 y=4490 及纵向连接路（x=3776 / 4102 接旧街人行道），形成 **3 横街网格**；`openTownDecor` 按旧主街人行道（y=3740 / 4102）与斑马线、路灯对齐。
+  - 碰撞重叠修复：加油站油泵移至 `(12132,2418)` / `(12132,2502)`；cabin 由 `(1720,5220)` 移至 `(1790,5220)`；海岸集装箱由 `(6800,6100)` / `(6980,6130)` 移至 `(6460,6120)` / `(6650,6130)`。
+- **子分区 HUD（`src/ui.js` / `src/combat.js`）**：新增 `RIM_SUBZONES` 与 `rimSubZoneAt(x,y)`；`setZoneHUD`（含 `hudReel`）、小地图 `miniTitle`、底部 `rtxt` 按 10 个子分区显示；`onHubAreaChange` 首次进入外环的 `subBanner` 按玩家实际子分区弹出；`syncHubArea` 在基地外环探索（`G.isBase=true` 不调用 `updateZones`）也刷新 `G._rimSubKey`，`updateZones` 同步刷新，实时切换分区标题。
+
+### 25.3 版本、资源包与构建
+- **版本同步**：`src/engine.js` VERSION=2.0.0（自检「原生内核（Rust）」正则由 `/^1\./` 放宽为 `/^\d+\./`）；`src/respack.js` VERSION=2.0.0 / `PACK_FILE=lamb-respack-v2.0.0.bin`；`rust/lvengine/src/lib.rs` VERSION=2.0.0 / `version_code()`=20000；`Cargo.toml` / `Cargo.lock` 2.0.0；`android/app/src/main/cpp/lvgl_cpp.cpp` `LVGL_CPP_VERSION "2.0.0"`；`android/app/build.gradle` versionCode 39 / versionName 2.0.0；workflow `VERSION_NAME=2.0.0 VERSION_CODE=39`；登录页公告新增 v2.0.0「无缝大地图 · 外环全手工重制」。
+- **Rust / 原生库**：`cargo test --release` 137 passed；`rust/lvengine.wasm` 209,135 B / sha256 `2f91318f9b1b26b9b64d803bddd9e9b2fb2355a64e75991072f27ce1c73b7c1e`；`liblvengine.so` arm64 618,752 B / armv7 442,232 B；`liblvglcpp.so` arm64 2,393,232 B / armv7 1,564,416 B（均重建）。
+- **预烘焙资源包**：`respack/lamb-respack-v2.0.0.bin` 7,395,965 B / md5 `8b5978da192f7bbc6997b1d2d4098324` / sha256 `87f4c10d2d0ad4f3397d81a86d16c5b8a3aad2b4f0332a8c9d86f65e4a4c135c`，532 块（bg 392 块 6,925,654 B，static 140 块 454,960 B）；base64 内嵌进单文件 `#lvRespack`（长度 9,861,288 字符），离线/APK 零网络加载不变。
+- **单文件 index.html**：12,485,362 B / md5 `eedfdb675414fe88eb9c1ca7b5cf125c`；仓库根目录 `index.html`、`android/app/src/main/assets/index.html` 与 APK 内 `assets/index.html` 三者 md5 一致。
+
+### 25.4 验证（v2.0.0 / versionCode 39）
+- **资源包探针（`tests_v200/probe_respack1813.py`）**：全部 PASS — 内嵌解码 `source=embedded`、532 块、7,395,965 B、0 网络请求、`tileBakes=0`、基地/章节资源包接管、`?pack=off` 回退运行时烘焙正常。
+- **冒烟 / 登录 / 节拍 / 原生 GL（`tests_v200`，`?pack=off`）**：自检 40/40 `overall=True`；登录探针 64 passed 0 failed；节拍探针 10/10；原生 GL mock 全过（无 FAIL）。
+- **引擎与子系统回归**：`test_engine163` ALL PASS（60.5fps，自检 40/40）；`test_engine163_regress_engine` ALL OK；`test_engine163_regress_subsystems` ALL PASS；`test_engine163_layer` ALL PASS；`test_perf164` 19 passed；`visual_diff_v163` 8 passed；`test_pack163`（API 计数页）**20 passed, 0 failed**（基地静止 2.0 calls/f、第一幕静止 3.0 calls/f、第一幕移动 4.1 calls/f）。
+- **APK**：`versionName 2.0.0 / versionCode 39 / 13,256,604 B / md5 f5ec588fd8ba7c63c1d40bdb696ad75c`；aapt 校验包名 `com.lambvespers.game`、minSdk 24、targetSdk 34；内置 `assets/index.html` md5 与单文件一致；双 ABI 均含 `liblvengine.so` + `liblvglcpp.so`；未启动 Android 模拟器，按静态校验、离线探针与 mock 原生桥交付。

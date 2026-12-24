@@ -3,8 +3,8 @@
 复古邪典（cult）俯视角射击小游戏 —— 单文件 HTML5 游戏（自研引擎 **LVEngine** 驱动）+ 原生 Android 在线壳 APK。
 
 - 🎮 **在线试玩（GitHub Pages）**：<https://qwertyuio12378.github.io/lamb-vespers/>
-- 📱 **安卓 APK 下载**：[`apk/lamb-vespers-v1.8.13.apk`](apk/lamb-vespers-v1.8.13.apk)（约 14.7 MB，单文件内嵌完整游戏 + 532 块预烘焙纹理资源包 + Rust 内核 wasm，含 `liblvengine.so` + C++17 多线程渲染库 `liblvglcpp.so`，也可在 [Releases](../../releases) 页面下载）
-- 🔗 **APK 直链**：<https://qwertyuio12378.github.io/lamb-vespers/apk/lamb-vespers-v1.8.13.apk>
+- 📱 **安卓 APK 下载**：[`apk/lamb-vespers-v2.0.0.apk`](apk/lamb-vespers-v2.0.0.apk)（约 12.6 MB，单文件内嵌完整游戏 + 532 块预烘焙纹理资源包 + Rust 内核 wasm，含 `liblvengine.so` + C++17 多线程渲染库 `liblvglcpp.so`，也可在 [Releases](../../releases) 页面下载）
+- 🔗 **APK 直链**：<https://qwertyuio12378.github.io/lamb-vespers/apk/lamb-vespers-v2.0.0.apk>
 
 ![icon](android/design/icon-512.png)
 
@@ -13,7 +13,7 @@
 - 第一章「黑水牧场」→ 第二章「圣乳工坊」→ 第三章「破晓渡口」→ 第四章「霓虹都会」，通关后进入「破晓基地」自由探索模式
 - 变异的羊群各怀意识、行动不可预测；多形态精英羊 + 章节 Boss
 - 手枪 / 霰弹 / 冲锋枪 / 步枪（含 95 式突击步枪）等多武器、自动换弹、武器列表与图标、食物补给、任务系统
-- 破晓基地：围墙与墙顶步道、可升级设施、悬赏栏任务、驾驶汽车/船只；地图外环荒野（北岭采石场 / 盐风风车岭 / 落日镇 / 沉船海岸）+ 望潮大桥（桥下可通航，小船/渔船都能从桥底穿过，桥面会遮住船身）+ 望潮岛
+- 破晓基地：围墙与墙顶步道、可升级设施、悬赏栏任务、驾驶汽车/船只；地图外环无缝大地图（v2.0.0 手工重制 10 个子分区：松涛林场 / 北岭采石场 / 牧铃谷 / 松岭北坡 / 西岭农场 / 盐风风车岭 / 盐风湿地 / 东丘松林 / 落日镇 / 沉船海岸）+ 望潮大桥（桥下可通航，小船/渔船都能从桥底穿过，桥面会遮住船身）+ 望潮岛
 - 设置：画质 / 帧率 / 自定义键位；辅助悬浮窗：无敌 / 无限子弹 / 直接下一段
 
 ## 自研引擎 LVEngine（`src/engine.js`，构建后内嵌于 `index.html` 顶部）
@@ -53,7 +53,7 @@
 | 快路径（v1.6.6） | **移动端渲染/合成再减负**：火舌归一化三层精灵（每火舌 平移+旋转+缩放+drawImage）、环境微粒圆点精灵、NPC 脚下名牌精灵、室内吊挂物去摆动烘焙（锚点旋转/平移）、室内门垫/虚线框/箭头/名牌精灵化、改装台箭头精灵化；小地图静态地名烘进 1024 概览、扫描线改 1 张缓存贴图、四门/外环门线/拾取物/NPC/羊群标记合批、`drawMiniMapHub` 单次 229→110 ops 且节流 0.18→0.24s；触屏模式全组件关闭 `backdrop-filter`（含常驻 `.scrap-chip`）并隐藏 `.fx` DOM 层。**opfn 实测 ops/帧**：base_move 448→**290**（-35%）、ch1_idle 355→**217**（-39%）；精灵缓存上限 140→220；Rust 1.6.6/10606，wasm 205173 B、单测 131、JNI 129 不变；`tests_v166` 全套通过 |
 | **Native（Rust 原生内核 · 唯一内核实现）** | 内核（固定时间步时钟 / 帧率上限节流 / DRS 动态分辨率状态机 / 帧时间遥测 pacing / Profiler 采样 / 场景上下文 / 随机源 / CRC32 / 碰撞查询）**只有一份 Rust 实现**（`rust/lvengine`），`engine.js` 里**不再有任何 JS 引擎实现/回退**：`drs.feed`、`time._sample`、`loop._tickJs`、`profiler.endFrame` 已全部删除。两种载体跑的是同一份 Rust 代码、同一个 JSON 协议：**Android APK** → `window.LVNative`（`LVNativeBridge` JNI）→ `liblvengine.so`；**浏览器 / 网页版** → `index.html` 里内嵌的 `<script id="lvWasm">`（`lvengine.wasm` 的 base64，同步 `new WebAssembly.Module/Instance` 实例化），接口与 JNI 桥同名同参。两者都不可用（WebAssembly 被禁用且无 `window.LVNative`，或原生内核运行中抛异常）→ `LVEngine.available=false` / `core=halted`：**不启动引擎、不出帧、不兜底**，全屏提示层 `#lvEngGate`（「LVENGINE · RUST CORE REQUIRED / 引擎内核未启动」）。JS 侧只剩渲染（Canvas2D / WebGL）、DOM、音频与逐帧调用原生 `tick()` 的薄胶水层 |
 
-### Rust 原生内核（`rust/lvengine`，v1.8.13）
+### Rust 原生内核（`rust/lvengine`，v2.0.0）
 
 | 模块 | 说明 |
 | --- | --- |
@@ -102,9 +102,9 @@
 | 项目 | 说明 |
 | --- | --- |
 | 包名 | `com.lambvespers.game` |
-| 版本 | v1.8.13（versionCode 38） |
+| 版本 | v2.0.0（versionCode 39） |
 | 兼容 | Android 7.0+（minSdk 24），targetSdk 34 |
-| 体积 | 约 14.7 MB（内嵌完整游戏（含内嵌 wasm 内核 + 532 块预烘焙纹理资源包）+ `liblvengine.so` + `liblvglcpp.so` × 2 ABI） |
+| 体积 | 约 12.6 MB（内嵌完整游戏（含内嵌 wasm 内核 + 532 块预烘焙纹理资源包）+ `liblvengine.so` + `liblvglcpp.so` × 2 ABI） |
 | 签名 | `android/keystore/lamb-vespers.jks`（alias / storepass / keypass 均为 `lambvespers`） |
 | 权限 | `INTERNET`、`VIBRATE`（页面本身不加载网络资源，`INTERNET` 仅用于原生后台线程静默拉取线上更新） |
 
@@ -172,6 +172,7 @@ ANDROID_HOME=/path/to/android-sdk bash android/tools/build_apk.sh
 
 ## 版本
 
+- **v2.0.0（APK v2.0.0 · versionCode 39）**：**全部地图重制为无缝大地图（全手工布局 + 全手工素材）**。① **外环 10 个手工子分区**（`src/world.js` `v2.0.0 无缝大地图重制` 块，约 900 行）：`rimBiomeAt` 固定分区、`rimTerrainRGB` 平滑双正弦过渡、手写路网 `OPEN_ROADS` / 田块 `OPEN_FIELDS` / 水塘 `OPEN_PONDS` / 潮池 `OPEN_TIDE_POOLS` / 盐田 `OPEN_SALT`，新增 `OPEN_EXTRA_RECTS/CIRCLES` 经 `openInstallSites()` 注入碰撞与小地图；15 个手工绘制 Pass（`openTree/openTreePass/openField/openFieldsPass/openPond/openMarshAndPonds/openSaltPass/openQuarryPass/openLotsPass/openDriveInPass/openShorePass/openTownDecor/openRegionLabels/openGroundPass/openOverPass`）重写 `rimLandmarks` 与 `rimPaintTile`。② **重点改版**：盐田改灰绿三层卤水 + 不规则盐壳/裂纹/外堤/木桩/盐堆/耙纹/木栈道；采石场加层理阴影、断口、碎石、西侧之字坡道、3 个积水坑、旧挖掘机、警戒桩；落日镇保留旧 `RIM16` 商业街与旧主干道，新增北街/南街与两条纵向连接路，形成 3 横街网格；修复加油站油泵、cabin、海岸集装箱碰撞重叠。③ **子分区 HUD**：`RIM_SUBZONES`/`rimSubZoneAt`，`setZoneHUD`、小地图标题、底部提示按 10 个子分区显示；`onHubAreaChange` 弹对应子分区横幅；`syncHubArea`/`updateZones` 实时刷新区名。④ **版本/资源包**：Rust 内核 2.0.0（version_code 20000，单测 137 passed）、wasm 209,135 B、双 ABI 原生库重建；v2.0.0 预烘焙资源包 7,395,965 B / 532 块（bg 392 / static 140）内嵌单文件；单文件 `index.html` 12,485,362 B / md5 `eedfdb67…`；APK 13,256,604 B / md5 `f5ec588f…`（versionCode 39，内置 assets 与根 md5 一致）。⑤ **验证**：资源包探针全 PASS（embedded / 0 网络 / tileBakes=0 / pack=off 回退）；冒烟自检 40/40、登录 64/64、节拍 10/10、原生 GL mock 全过、引擎/图层/子系统/内核回归全过、perf 19/19、打包 20/20、视觉等价 8/8。
 - **v1.8.3（APK v1.8.3 · versionCode 28）**：**修复 v1.8.2 真机卡顿与闪退（预热限流 + 分块纹理泄漏补漏 + 上传失败重试）**。① **分块预热节流（`engine.js`）**：`layer._queueTileWarm` 增全局节拍 `_tileWarmNextT`（块间 ≥1200ms）、每视野签名最多 2 块、rIC 兜底 1800ms、`maxTiles` static 14 / bg 18（`render.js` 原显式 26 改 14），最坏分块显存 49MB→≈24MB。② **分块纹理泄漏修复（闪退主因）**：`_recycleTileCv` 池 10→8，池满丢弃与 `_clearTiles` 清池时调 `NR.releaseCanvas` 归还 GL 纹理 ID，长走图不再只增不减。③ **空闲预热瘦身（`render.js`）**：移除 NPC 全姿态/拾取物全类型/全图灯光光晕/敌人未来 aggro 变体预热；`_idlePump` 项间按耗时自适应留白 `max(550ms, min(3500ms, cost×16))`、每图预算 44 项、rIC 超时 1800ms、切图清空队列/`warmed`/`rooms`；`_SPR_MAX_PX 7.2M→4.2M`、条目 240、glow 48、文本缓存 220。④ **上传失败不丢纹理**：`_ensureTexture` 检查 `glUploadTex` 返回值（0 失败不写 ver、归还 ID 下次重试）；Rust/C++ 上传队列满返回失败；`LVNativeBridge.glUploadTex` 改为 `ByteBuffer.wrap` 省掉 DirectByteBuffer 分配与二次拷贝。⑤ **验证**：mock 原生桥 CPU×6 + 模拟 JNI 下基地 6.5s 上传 58 次/16.3MB（v1.8.2 281 次/78MB）、稳态 p99 33.3ms 且 >33ms 仅 2 帧（v1.8.2 每秒 7–9 帧）、基地分块 16 块/12MB；行走 12 秒分块 32 块/24.1MB 封顶、池满/清池释放 22 个纹理 ID；上传失败重试单测通过；`tests_v183` 冒烟 40/40 · 引擎/图层/子系统/内核回归全过 · perf 19/19 · 打包 20/20 · 视觉 8/8（偶发 headless 抖动重跑通过）；Rust 单测 134 passed、wasm 205,173 B（sha256 `3b318727…`）；APK 静态校验（versionName 1.8.3 / versionCode 28 / 5,830,556 B / 双 ABI × 双 `.so` / assets md5 一致 `5b321ff1…`）。
 - **v1.8.2（APK v1.8.2 · versionCode 27）**：**继续压渲染/合成/音频开销（性能方向，不新增玩法）**。① **纹理 ID 回收（`native_render.js`）**：`_texMap` 原为 WeakMap 且 `nextTexId` 只增不减（长局显存/纹理 ID 泄漏）→ 改为 canvas 上 `__lvTex` 元数据惰性分配、`NR.freeTex` / `NR.releaseCanvas` FIFO 空闲池（释放冷却 3 帧复用，C++/Rust `uploadTexture` 对同 ID 先删旧纹理，原生无需改动）；文本缓存满 280 逐条 LRU 淘汰并释放旧纹理；`NR.stats` 增 `texAlloc/texReused/texFreed/texLive`。② **精灵缓存像素预算 LRU（`render.js`）**：`_sprCache` 原 `size≥220` 整表清空 → 280 条 / 7.2M px（约 28.8MB）逐条淘汰 + `_relCanvas` 归还纹理；新增 `bakeStrip / drawStripFrame` 多相位横向条带；`glowCache` 增上限 80 且淘汰释放。③ **敌人合图与全地图空闲预热**：追击/战斗 6 相位、进食 8 相位合成单张条带纹理（idle 单帧），种子桶 6→4；`_idleSprWarm / _idleWarmNext` 重写并放宽到**所有地图**（扫描节流 0.35s、队列上限 96、永久 warmed 去重，优先级 船→玩家→室内→基地车辆/机炮/室内门垫→当前区域 NPC→拾取物→敌人条带→光晕色），预热范围扩到 2600 当前状态 / 1500 未来状态并补齐激怒/未激怒主循环条带；`interior.js` 新增 `prewarmDoor(i)` 逐门预热。④ **拾取物/NPC 烘焙**：拾取物标签描边文字整块烘成 `_pickupLabelSpr`（每帧 2 次文本纹理→1 次 drawImage）；NPC 身体由 16 方向桶改为 1 张朝 +x 精灵 + 绘制时 rotate 平滑旋转。⑤ **音频调度**：`audio.js` 定时 25ms→100ms + 0.22s 前瞻；暂停/静音停表并 `engineStop()`，静音跳过 SFX。⑥ **验证**：原生桩剖析（mock `LVNative`）——base_idle 60fps 上传 15 次全在 rAF 外；base_move `inRaf` 15→**1**（仅 76×18 动态小文字）；ch1_idle 0 上传；ch1 移动+开火 3s 上传 14 次 → **6 次**、`inRaf` 由 6–13 → **2**（仅 25×11 小文字，~500B）；`_sprCachePx` 3.05–3.69M、evicts=0。`tests_v182` 回归：冒烟 40/40 · 引擎/图层/子系统/内核回归全过 · perf 19/19 · 打包 20/20 · 视觉等价 8/8（打包 vs 默认冻结帧偶发 headless 调度抖动，重跑通过）；Rust 单测 134 passed、wasm 205,173 B（sha256 `9c307079…`）、`VERSION 1.8.2 / version_code 10802`；APK 静态校验（versionName 1.8.2 / versionCode 27 / 5,830,556 B / 双 ABI × 双 .so / assets/index.html md5 一致 `7193de31…`）。
 - **v1.8.1（APK v1.8.1 · versionCode 26）**：**修复「走到各个门口时很卡」**。根因：APK 原生 GL 路径下，走到新区域首次看到某张 3~7MP 合图底图（北/西/东/基地/港区/公路/外海）、外环区块、渔船或玩家步态时，会在渲染帧内执行 `canvas.toDataURL()` → base64 → JNI → `BitmapFactory` 解码 → `glTexImage2D`，单张耗时几十到上百 ms；门楼塔身精灵首次烘焙与横幅改文本后的强制重排也在帧内。① **多组只读分块缓存（`engine.js`）**：`LVEngine.layer` 改为 `family:'static'`（基地静态层）+ `family:'bg'`（合图/章节背景）并存，640px 分块（bleed 4）；`requestIdleCallback` 空闲片逐块预烘视野外一圈并 `warmCanvas` 预上传纹理；画布池 + 上限淘汰（static 26 / bg 36 块、池最多 10 张），淘汰画布回池复用；`stats()` 新增 `tileWarms / tileEvicts / tileSets / tilePool`。② **原生路径底图分块化（`render.js`）**：`drawWorldBgDirect` 在 GL 路径不再直画大合图，改走 `family:'bg'` 分块烘焙（hub：底图 + 外环 rim + 接缝渐变合成进 444² 块；章节：`activeBgCanvas` 裁剪块）；`drawHubStaticLayer` 加入基地静态包围盒跳过；`_idleSprWarm/_idleWarmNext` 空闲预热停泊船只、当前武器/血量玩家的 10 帧精灵与 1100 单位内室内画布。③ **外环/室内/切图**：`world.js` 外环 rim 预取改空闲执行并统一 `rimTileCovered` 判定；`interior.js` 新增 `nearRoomIds / prewarmRoom`；`core.js` 切图 `applyMap` 调 `layer.invalidate()` 回收旧分块。④ **横幅动画**：`ui.js` `showBanner` 改 Web Animations API + `hideBanner()`，去掉每帧强制 `offsetWidth` 重排。⑤ **验证**：`tests_v181` 回归通过（冒烟 40/40 · 图层 · 引擎 · 子系统 · 内核回归 · perf 19/19 · 打包 20/20 · 视觉等价）；原生 GL 路径专项（mock `LVNative`）：东门→公路 / 南门→港区 / 北门→北岭 / 西门→锈河废场 行走期间中位帧间隔 16.7ms、p99/max 16.8ms、慢帧 0、帧内 >1000B 纹理上传 0、444² 分块上传全部在 rAF 外（`tileInRaf=0`，每次 11–15 块）；7 间室内进入阶段 max≤16.8ms、慢帧 0、房间画布无帧内上传；章节 2/3/4/1 切图 `tileSets=1` 无报错；原生 vs 常规分支视觉对拍均值差 1.0–4.0/255、无缺块接缝；Rust 单测 134 passed、wasm 205,173 B、`VERSION 1.8.1 / version_code 10801`；APK 静态校验（versionName 1.8.1 / versionCode 26 / 双 ABI × 双 .so / assets/index.html md5 一致）。
