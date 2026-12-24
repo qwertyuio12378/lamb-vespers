@@ -1,4 +1,4 @@
-# LVEngine v1.8.1 —— 商用引擎技术文档
+# LVEngine v1.8.2 —— 商用引擎技术文档
 
 > LVEngine 是《血羔晚祷 · LAMB VESPERS》背后的**自研 2D 游戏引擎**。内核用 Rust 编写（零 unsafe 依赖、std only，Android 侧仅加 `jni` crate），经两条桥同时服务两种运行载体：
 > - **Web / WebView**：`wasm32-unknown-unknown` → `lvengine.wasm`（内嵌进 `index.html`，base64 单文件零外部请求）
@@ -66,7 +66,7 @@
 
 | 文件 | 职责 | 关键常量 |
 | --- | --- | --- |
-| `lib.rs` | 版本（`VERSION = "1.8.1"`、`version_code() = 10801`）、模块导出 | — |
+| `lib.rs` | 版本（`VERSION = "1.8.2"`、`version_code() = 10802`）、模块导出 | — |
 | `engine.rs` | 每帧状态机 + 子系统聚合 + 全部 JSON 协议（`overlay_json / info_json / selftest_json` 等）；v1.6.3 `tick_pack`（12 字段，跳过帧 `steps=-1` 且不清输入边沿）/ `cam_step_pack`（8 字段）；**v1.6.4** `set_scene` 不再 `drs.reset()`（保留已学降档系数） | — |
 | `time.rs` | 固定步时钟 + 帧率上限截止时刻累加器 | `STEP = 1/60`、`MAX_STEPS 4` |
 | `drs.rs` | 动态分辨率状态机；**v1.6.4** `hold_after_drop` 降档后单向锁定（仅 `reset()` 解锁） | `MIN 0.55 / MAX 1.0`、窗口 30 帧 |
@@ -371,6 +371,7 @@ ANDROID_HOME=... VERSION_NAME=1.7.0 VERSION_CODE=23 bash android/tools/build_apk
 | 1.6.2 | 性能优化第二轮：layer 增量平移（自拷贝平移 + 条带重烘，基地奔跑 11.7ms→0.3ms）；小地图节流前置 + 尺寸缓存/ResizeObserver + 合图总览 1024×757 烘焙（`drawMiniMapHub` -83%）；drawEnemy 去分配；内核版本 1.6.2/10602，导出不变；`tests_v162` 全套通过 |
 | **1.6.3** | **性能优化第三轮（APK 跨桥）：`tick_pack` / `cam_step_pack` / `input_stick_pack` + 32 位输入位掩码快照（基地每帧内核调用 20→2.0、第一幕 21.6→3.0~4.1）；JNI +3 → 129 导出（Java 桥 133 方法）；wasm 205162 B；默认帧率 60 + 旧档迁移；流畅画质跳过整屏后期层；单测 130；`tests_v163` 全套通过** |
 | **1.7.0** | **性能优化第六轮（渲染/合成）：火舌/微粒/NPC 名牌/吊挂物/室内门/改装台箭头精灵化；小地图静态地名烘焙 + 扫描线贴图 + 多类标记合批 + 0.24s 节流；触屏全组件禁用 backdrop-filter + `.fx` 隐藏；opfn base_move 448→290、ch1_idle 355→217 ops/帧；wasm 205173 B；单测 131；JNI 129；`tests_v166` 冒烟/perf/打包/引擎回归全过** |
+| **1.8.2** | **性能优化（纹理回收 + 精灵预算 LRU + 全地图空闲预热 + 音频调度）**：`native_render.js` 纹理 ID FIFO 回收池 + 文本缓存逐条 LRU 释放（`texAlloc/texReused/texFreed/texLive`）；`render.js` `_sprCache` 7.2M px 预算 LRU、敌人 6/8 相位条带合图、拾取物标签烘焙、NPC 单精灵旋转、全地图空闲预热（2600/1500 范围 + 激怒前后条带）、`prewarmDoor`；`audio.js` 100ms 调度 + 0.22s 前瞻与暂停/静音停表。原生桩剖析：base_move inRaf 15→1、ch1 战斗 inRaf 6–13→2（仅 25×11 小文字）；`tests_v182` 全套通过；wasm 205173 B / 单测 134；APK v1.8.2 versionCode 27 |
 | **1.8.1** | **修复门口卡顿（原生 GL 路径帧内大纹理上传）**：`LVEngine.layer` 多 family 只读分块（static/bg）640px 分块 + 空闲片预烘/预热 + 画布池上限淘汰；`drawWorldBgDirect` 原生路径底图分块化、基地静态层包围盒跳过、船只/玩家/室内空闲预热；外环 rim 空闲预取；横幅改 WAAPI 去强制重排。四门/7 室内/章节专项：行走 p99 16.8ms、慢帧 0、`tileInRaf=0`、`bigInRaf=0`；`tests_v181` 全套回归通过；wasm 205173 B / 单测 134；APK v1.8.1 versionCode 26 |
 | **1.8.0** | **APK 新增 C++17 多线程 GLES2 渲染后端（`liblvglcpp.so`，保留 Rust GLES 后端）**：Worker 池并行解析/几何准备 + 独立 EGL/GL 渲染线程 + 纹理上传队列 + 帧邮箱丢旧帧；JNI +10（`nativeCppGl*`），`LVNativeBridge` 双后端路由，`native_render.js` 候选回退链（auto：C++→Rust→2D；cpp/rust 手动切换），设置面板新增「APK 原生渲染」三档；宿主机 EGL 离屏对拍 C++ 与 Rust **逐像素 100% 一致**；wasm 205173 B / 单测 134，JNI Rust 139 + C++ 10；APK v1.8.0 versionCode 25（5.81 MB，含双 ABI × 双 .so）；`tests_v180` 全过 |
 
@@ -538,3 +539,23 @@ C++ 后端线程模型（lvgl_cpp.cpp，约 1650 行 C++17）：
 - 章节专项：`startChapter(2/3/4/1)` 后 `tileSets=1`、bgkey 为 `bg|1|4080x1960` / `bg|4|2560x1760`，切图无旧图残留、无报错。
 - 视觉对拍：原生分支 vs 常规分支在 center/east/south/north/west/ch1 固定坐标比较，`mean_abs 0.98–3.98 / 255`，无分块接缝/缺块；差异来自水波/人物/火焰动画相位及横幅动画时机。
 - 内核与 APK：Rust `cargo test --release` 134 passed；wasm 205,173 B（sha256 `b81ff6986f50893eb5be792cf2cc18521a7324d1f9952c6932ff562253bfcdad`）；APK `versionName 1.8.1 / versionCode 26`。
+
+---
+
+## 13. v1.8.2：继续压渲染/合成/音频开销（性能专项）
+
+### 13.1 改动清单
+
+- **纹理 ID 回收（`native_render.js`）**：`NativeCtx._texMap` 由 `WeakMap` 改为在 canvas 上挂 `__lvTex` 元数据惰性分配，新增 `NR.freeTex` + FIFO 空闲池（释放后冷却 3 帧再复用）与 `NR.releaseCanvas(cv)`；文本缓存满 280 逐条 LRU 淘汰并释放旧纹理；`NR.stats` 新增 `texAlloc / texReused / texFreed`，`statsJson()` 增 `texLive`。C++ `uploadTexture` 与 Rust `upload_texture` 均对同 ID 先 `glDeleteTextures` 再替换，原生无需改动。
+- **精灵缓存像素预算 LRU（`render.js`）**：`_sprCache` 由「≥220 条整表清空」改为 `_SPR_MAX_ENTRIES=280` / `_SPR_MAX_PX=7,200,000`（≈28.8MB）逐条淘汰；`_sprTouch` 命中刷新；`_relCanvas` 归还 GL 纹理；新增 `bakeStrip / drawStripFrame`（多相位横向条带合图）；`glowCache` 上限 80（128×128 径向渐变）并淘汰释放。
+- **敌人合图**：追击/战斗 6 相位、进食 8 相位合成单张条带（`_enemyStripSprite`，种子桶 6→4）；idle 保留单帧；`drawEnemy` 按状态分派。
+- **拾取物标签 / NPC**：拾取物标签描边文字整块烘焙 `_pickupLabelSpr`（每帧 2 次文本纹理→1 次 drawImage）；NPC 身体由 16 个面向角度桶改为 1 张朝 +x 精灵 + `g.rotate(ang)` 平滑旋转。
+- **空闲预热重写（`_idleSprWarm / _idleWarmNext`）**：覆盖所有地图（不再限 `ACTIVE_MAP_ID===7`）；扫描节流 0.35s；队列上限 96 + 永久 warmed 标记；优先级：船只 → 玩家步态/待机 → 1100 内室内画布 → 基地吉普/机炮/室内门垫 → 当前区域 NPC（远/近/交谈姿态、名牌、设施图标）→ 拾取物美术+标签 → 附近敌人（2600 当前状态 + 1500 未来状态，补齐 aggro 0/1 主循环条带，extra<28）→ 光晕色（核心 12 色 + 玩家 1500 内 `LVD.LIGHTS` 灯光色）；`interior.js` 新增 `doorSprite / prewarmDoorCount / prewarmDoor`。
+- **音频调度（`audio.js`）**：`setInterval` 25ms → 100ms + `nextStep < t+0.22` 前瞻（guard 16）；暂停/静音停表并 `engineStop()`，静音时 `play()` 直接返回，恢复/取消静音重置 `nextStep` 并重启调度。
+
+### 13.2 验证结果
+
+- **原生桩剖析（mock `LVNative`，计数 `glUploadTex` 与是否落在 rAF 内）**：`base_idle` 60fps 上传 15 次全部在 rAF 外（`inRaf=0`）；`base_move` 上传 24 次、`inRaf=1`（仅 76×18 动态小文字）；`ch1_idle` 60fps **0 上传**；`ch1_move_shoot` 180 帧上传 **6 次**、`inRaf=2`（仅 25×11 小文字，约 500B/328B；v1.8.1 为 14 次、inRaf 6–13，含 846×113/894×119 敌方条带与 128×128 光晕）；`_sprCachePx` 3.05–3.69M、evicts=0。
+- **回归（`tests_v182`）**：冒烟 40/40（基地/第一幕 60fps）· 引擎专项 ALL PASS · 图层专项 ALL PASS（首轮 shiftMs 13.6ms 属 headless 抖动，复跑 7ms 通过）· 内核回归 ALL OK · 子系统专项 ALL PASS · perf 19/19 · 打包 20/20 · 视觉等价 8/8（打包 vs 默认冻结帧偶发 headless 调度抖动，2 次全过）· 全程无 JS 报错。
+- **内核与 APK**：Rust `cargo test --release` 134 passed；wasm 205,173 B（sha256 `9c307079a201ceecc7f45dee389c32f811257142768fbb786c83e0db062862d0`）；APK `versionName 1.8.2 / versionCode 27 / 5,830,556 B / md5 f8c5b102ffd90d8ee6c7a1fbe0608072`，双 ABI × 双 `.so`，`assets/index.html` md5 与仓库一致 `7193de31676518ec2eaa188a502d9c21`。
+
