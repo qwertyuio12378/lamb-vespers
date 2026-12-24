@@ -9,8 +9,8 @@ android {
         applicationId "com.lambvespers.game"
         minSdkVersion 24
         targetSdkVersion 34
-        versionCode 35
-        versionName "1.8.10"
+        versionCode 36
+        versionName "1.8.11"
     }
 
     signingConfigs {

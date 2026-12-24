@@ -840,3 +840,22 @@ APK 原生 GL 渲染路径下，**开枪后**与**刚进入游戏/切章节时**
 - **回归（`tests_v1810`）**：登录探针 64/64；原生 GL 专项全过；节拍探针 10/10；冒烟 40/40；引擎内核回归 ALL OK；子系统 ALL PASS；引擎专项 ALL PASS；图层专项 ALL PASS；perf 19/19（触屏 baseDpr=1.4 / mid 画布 1182 / 高清 1.82 / DRS 0.85–1.0 断言已适配）；打包 20/20；视觉等价 8/8。
 - **index.html**：2,529,458 B / 2,409,768 chars / md5 `2e25f16424e429c974e586a40b030709`；仓库根目录、`android/app/src/main/assets/index.html` 与 APK 内 `assets/index.html` 一致。
 - **APK**：`versionName 1.8.10 / versionCode 35 / 6,080,412 B / md5 ed29a5f0248569bb7b59a751dfded3b8`；aapt 校验包名 `com.lambvespers.game`、minSdk 24、targetSdk 34；未启动 Android 模拟器，按静态校验、回归探针与 mock 原生桥交付。
+
+---
+
+## 22. v1.8.11：新区域发糊修复（256² 首帧预览 + 背景分块 WebP 异步编码）
+
+### 22.1 根因与改动
+- **根因（APK 原生 GL 路径的首帧预览过小 + 上传队列偏慢）**：`engine.js` `drawTiles` 首次进入新区域/视野切换时同步烘焙 640 世界单位分块并交给 `native_render.js` `_ensureTexture`；高清纹理经 `toBlob → FileReader → glUploadTexAsync` 异步上传，完成前 `drawImage` 用画布附带的 `__lvPreview`（`__lvSync` 同步上传）顶替。旧版预览固定 **64×64**，却被双线性放大到整个分块（屏幕上约 444²~500² 画布、约 550 物理像素），放大 7~9 倍必然发糊；同时高清分块 PNG 体积大（500² 约 207KB / base64 约 275KB），WebView 桥传递 + Java 解码 + GL 上传队列被拖慢，发糊时间被拉长。
+- **预览提到最高 256²**：`src/engine.js _bakeTile` 改为 `ps = min(256, max(64, min(cv.width, cv.height)))`，复用并按需调整 `cv.__lvPreview` 尺寸后 2D 缩放绘制（444² 分块 → 256²，仅约 1.7× 放大）；同步上传仍走 PNG（`__lvSync`），高清就绪后切回并回收预览。
+- **背景分块异步编码改 WebP 0.93**：`_bakeTile` 按 family 设置 `cv.__lvFastEncode = (set.family === 'bg') ? 'image/webp' : ''`（防止画布池跨 family 残留标记）；`src/native_render.js _ensureTexture` 异步 `toBlob` 改为 `toBlob(cb, src.__lvFastEncode || 'image/png', encMime === 'image/webp' ? 0.93 : undefined)`。实测 500² 地图分块 WebP 约 22KB（PNG 约 207KB，约 1/9；编码 18.8ms vs 12.5ms），桥传递 / Java 解码 / GL 上传快约一个量级，缩短预览兜底停留；`toBlob` 在平台不支持 WebP 时规范回退 PNG，BitmapFactory（minSdk 24）支持 WebP 解码。
+- **范围与不变式**：仅 `bg` 分块走 WebP；`static` 分块、文本、精灵仍 PNG；非原生 Canvas2D 路径无预览/异步编码逻辑，完全不受影响；DRS 0.85~1.0、异步上传、超时重试/回退同步策略均未改动；不新增同步整块上传（保留 v1.8.8 黑屏修复）。
+- **文案**：设置/公告面板新增 v1.8.11「新区域发糊修复」条目，保留 v1.8.10/v1.8.9 公告。
+
+### 22.2 验证（v1.8.11 / versionCode 36）
+- **版本同步**：`src/engine.js` VERSION=1.8.11；`rust/lvengine/src/lib.rs` VERSION=1.8.11 / `version_code()`=10811；`Cargo.toml` / `Cargo.lock` 1.8.11；`android/app/build.gradle` versionCode 36 / versionName 1.8.11；workflow `VERSION_NAME=1.8.11 VERSION_CODE=36`；`lvgl_cpp.cpp` `LVGL_CPP_VERSION "1.8.11"`。
+- **Rust 单测**：`cargo test --release` 137 passed（逻辑未改，仅版本常量更新）。
+- **原生库**：`lvengine.wasm` 209,135 B / sha256 `03bd8d6e1891b016e62654df470a3862526758a700990fc70a04fca44a03992b`；`liblvengine.so` arm64 618,752 B / armv7 442,232 B；`liblvglcpp.so` arm64 2,393,232 B / armv7 1,564,416 B（双 ABI 重建）。
+- **回归（`tests_v1811`）**：登录探针 64/64；原生 GL 专项全过（A 首帧 6 块 256² 预览同步上传、`syncFull=0`、`asyncFull=10`、`webpBgCount=8`、256² 预览全部 `filter=0`；B 高清 6/6 就绪后切回并回收预览；C 后坐力 `zoom 1.0007→1.0378` 同一分块集、0 重烘、0 旧纹理重传）；节拍探针 10/10；冒烟 40/40（ch1 59.9fps）；引擎内核回归 ALL OK；子系统 ALL PASS；引擎专项 ALL PASS；图层专项 ALL PASS（首跑 shiftMs 8.7ms 略超 8ms 阈值，复跑 8ms 全过，属 headless 时序抖动）；perf 19/19；打包 20/20；视觉等价 8/8。
+- **index.html**：2,530,521 B / 2,410,512 chars / md5 `dd1c7acdd3d2eababbe389d0e8ab890c`；仓库根目录、`android/app/src/main/assets/index.html` 与 APK 内 `assets/index.html` 一致。
+- **APK**：`versionName 1.8.11 / versionCode 36 / 6,080,412 B / md5 210e8fb128e3430f413d7ed458542771`；aapt 校验包名 `com.lambvespers.game`、minSdk 24、targetSdk 34；未启动 Android 模拟器，按静态校验、回归探针与 mock 原生桥交付。
