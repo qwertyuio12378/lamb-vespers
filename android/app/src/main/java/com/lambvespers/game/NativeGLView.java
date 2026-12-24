@@ -32,11 +32,12 @@ public class NativeGLView extends SurfaceView implements SurfaceHolder.Callback 
         setVisibility(VISIBLE);
     }
 
-    /** v1.8.5：把原生 EGL Surface 缓冲降到逻辑分辨率约 1.4×，由 SurfaceFlinger 合成放大 —— 填充率降为原来的 ~1/4，配合 2x MSAA 大幅减负 */
+    /** v1.8.10：原生 EGL Surface 缓冲由 0.5× 物理像素提到 0.8×（1600 宽屏 800→1280，上限 1920），
+     *  不再被 SurfaceFlinger 2× 放糊；与 JS 触屏 1.4× 基准 / DRS 0.85 下限配套，兼顾清晰度与填充率。 */
     private void applyFixedSize(SurfaceHolder holder) {
         int vw = getWidth(), vh = getHeight();
         if (vw < 16 || vh < 16) return;
-        int bw = Math.max(480, Math.min(1280, Math.round(vw * 0.5f)));
+        int bw = Math.max(640, Math.min(1920, Math.round(vw * 0.8f)));
         if (bw > vw) bw = vw;
         int bh = Math.max(1, Math.round(bw * (float) vh / vw));
         if (bw == fixedW && bh == fixedH) return;

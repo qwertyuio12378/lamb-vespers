@@ -1,5 +1,5 @@
 // ============================================================================
-// 血羔晚祷 · LAMB VESPERS —— LVEngine v1.8.9 C++17 多线程 OpenGL ES 2.0 渲染器
+// 血羔晚祷 · LAMB VESPERS —— LVEngine v1.8.10 C++17 多线程 OpenGL ES 2.0 渲染器
 // ----------------------------------------------------------------------------
 // 与 Rust 渲染器（rust/lvengine/src/glrender.rs）并存，作为 APK 的第二条原生
 // GPU 渲染后端（默认 auto 优先选用，可在设置里切换「C++ 多线程 / Rust GLES」）。
@@ -50,7 +50,7 @@
 #include <utility>
 #include <vector>
 
-#define LVGL_CPP_VERSION "1.8.9"
+#define LVGL_CPP_VERSION "1.8.10"
 
 namespace lvgl {
 

@@ -1,6 +1,6 @@
 [package]
 name = "lvengine"
-version = "1.8.9"
+version = "1.8.10"
 edition = "2021"
 description = "LVEngine native core for 血羔晚祷 · LAMB VESPERS (Rust + JNI)"
 license = "MIT"

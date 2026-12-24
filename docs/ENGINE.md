@@ -820,3 +820,23 @@ APK 原生 GL 渲染路径下，**开枪后**与**刚进入游戏/切章节时**
 - **回归（`tests_v189`）**：冒烟 40/40；引擎内核回归 ALL OK；子系统 ALL PASS；引擎专项 ALL PASS；图层专项 ALL PASS；perf 19/19；pack 20/20；视觉 8/8；原生 GL 专项全过；节拍探针 10/10；无 JS 报错。
 - **index.html**：2,409,461 chars / md5 `8fd8f6f03f6312727a99d4d5c217617e`；仓库根目录、`android/app/src/main/assets/index.html` 与 APK 内 `assets/index.html` 一致。
 - **APK**：`versionName 1.8.9 / versionCode 34 / 6,080,412 B`；aapt 校验包名 `com.lambvespers.game`、minSdk 24、targetSdk 34；未启动模拟器，按静态校验与回归探针交付。
+
+---
+
+## 21. v1.8.10：画面发糊修复（清晰度与卡顿的历史平衡重调）
+
+### 21.1 根因与改动
+- **根因 A（APK 原生 GL 缓冲过小）**：`NativeGLView.applyFixedSize` 自 v1.8.5 起把 EGL Surface 固定缓冲压到 `vw*0.5`、上限 1280 —— 物理 1600×720 的横屏机型实际只渲染 800×360，再被 SurfaceFlinger 放大 2×。
+- **根因 B（触屏 JS 基准倍率与 DRS 下限叠加）**：`core.js` 触屏 `view.baseDpr` 上限 1.0，Rust/JS DRS 下限 0.55，行驶中连续掉帧后画布可跌到 440×198（约 3.6× 放大）；tile/精灵纹理按 `view.dpr` 烘焙，仅提高原生表面缓冲无法让贴图变清，必须同步提高 JS 渲染倍率。
+- **原生 GL 缓冲**：`android/app/src/main/java/com/lambvespers/game/NativeGLView.java` `applyFixedSize` 改为 `clamp(round(vw * 0.8), 640, 1920)`，1600×720 → **1280×576**，2400 宽屏 → 1920 宽（0.8× 物理像素由合成器放大 1.25×）。
+- **触屏基准倍率**：`src/core.js resizeView` `baseDpr = min(rawDpr, touchBaseCap)`，标准/高清档 `touchBaseCap = 1.4`、「流畅」档仍为 1.0（`0.62×` 保持性能档）；1600 屏（CSS 800×360）标准档画布 → **1120×504**，高清 1.3× → 1456×655。PC 非触屏策略不变（`rawDpr`）。
+- **DRS 下限**：`rust/lvengine/src/drs.rs` `min: 0.55 → 0.85`，`src/engine.js` 镜像同步；最差有效倍率标准档 `1.4×0.85=1.19×`（仍高于旧版满血 1.0×，更远高于旧版掉档后的 0.55×）。降档单向锁定、场景保留系数与复位逻辑不变。
+- **文案**：设置面板画质说明与登录页公告（新增 v1.8.10 清晰度说明，保留 v1.8.9 登录页公告）同步更新。
+
+### 21.2 验证（v1.8.10 / versionCode 35）
+- **版本同步**：`src/engine.js` VERSION=1.8.10；`rust/lvengine/src/lib.rs` VERSION=1.8.10 / `version_code()`=10810；`Cargo.toml` / `Cargo.lock` 1.8.10；`android/app/build.gradle` versionCode 35 / versionName 1.8.10；workflow `VERSION_NAME=1.8.10 VERSION_CODE=35`；`lvgl_cpp.cpp` `LVGL_CPP_VERSION "1.8.10"`。
+- **Rust 单测**：`cargo test --release` 137 passed（`drs` 下限 0.85 相关 3 个单测适配：触底 2 档、20fps 严重卡顿 ≤0.86、退避起始 0.9）。
+- **原生库**：`lvengine.wasm` 209,135 B / sha256 `55a98cf39d1e1275a34457ca3d72f01f9f5592cc53cc3105bcdd66cf855465ff`；`liblvengine.so` arm64 618,752 B / armv7 442,232 B；`liblvglcpp.so` arm64 2,393,232 B / armv7 1,564,416 B（均重建）。
+- **回归（`tests_v1810`）**：登录探针 64/64；原生 GL 专项全过；节拍探针 10/10；冒烟 40/40；引擎内核回归 ALL OK；子系统 ALL PASS；引擎专项 ALL PASS；图层专项 ALL PASS；perf 19/19（触屏 baseDpr=1.4 / mid 画布 1182 / 高清 1.82 / DRS 0.85–1.0 断言已适配）；打包 20/20；视觉等价 8/8。
+- **index.html**：2,529,458 B / 2,409,768 chars / md5 `2e25f16424e429c974e586a40b030709`；仓库根目录、`android/app/src/main/assets/index.html` 与 APK 内 `assets/index.html` 一致。
+- **APK**：`versionName 1.8.10 / versionCode 35 / 6,080,412 B / md5 ed29a5f0248569bb7b59a751dfded3b8`；aapt 校验包名 `com.lambvespers.game`、minSdk 24、targetSdk 34；未启动 Android 模拟器，按静态校验、回归探针与 mock 原生桥交付。

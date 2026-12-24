@@ -70,7 +70,7 @@ impl Drs {
         Drs {
             enabled: true,
             scale: 1.0,
-            min: 0.55,
+            min: 0.85,
             max: 1.0,
             down_step: 0.08,
             up_step: 0.04,
@@ -290,9 +290,9 @@ mod tests {
             }
             now += 1000.0; // 越过冷却
         }
-        assert!((d.scale - 0.55).abs() < 1e-9, "最小 0.55，实际 {}", d.scale);
-        // v1.3.4：严重卡顿（work 30ms > 预算×1.5）走大步降档 0.14 → 4 次即触底
-        assert_eq!(d.downs, 4);
+        assert!((d.scale - 0.85).abs() < 1e-9, "最小 0.85，实际 {}", d.scale);
+        // v1.8.10：下限提到 0.85 后，严重卡顿大步降档 0.14 两次即触底（0.86 → 0.85）
+        assert_eq!(d.downs, 2);
     }
 
     #[test]
@@ -306,8 +306,8 @@ mod tests {
             now += 50.0;
             d.feed(now, 14.0, 50.0, 0, true);
         }
-        assert!(d.downs >= 3, "20fps 持续 2.5s 应至少降 3 档，实际 {}", d.downs);
-        assert!(d.scale <= 0.72 + 1e-9, "应已明显降分辨率，实际 {}", d.scale);
+        assert!(d.downs >= 2, "20fps 持续 2.5s 应至少降 2 档，实际 {}", d.downs);
+        assert!(d.scale <= 0.86 + 1e-9, "应已降到下限附近，实际 {}", d.scale);
         assert!(d.last_reason.contains("严重"), "严重卡顿应被标记：{}", d.last_reason);
     }
 
@@ -401,7 +401,7 @@ mod tests {
     #[test]
     fn backoff_doubles_need_streak() {
         let mut d = Drs::new();
-        d.scale = 0.7;
+        d.scale = 0.9; // v1.8.10：下限 0.85，需高于下限才能触发降档
         let mut now = 0.0;
         warm(&mut d, &mut now);
         // 先降一次（记录 last_drop_at）
