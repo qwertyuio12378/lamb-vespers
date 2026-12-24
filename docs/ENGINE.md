@@ -589,3 +589,46 @@ C++ 后端线程模型（lvgl_cpp.cpp，约 1650 行 C++17）：
 - **上传失败重试单测**：mock `glUploadTex` 首次返回 0 → `_ensureTexture` 返回 -1、`info.id=0 / ver=-1`、ID 归还 `freeTex`；第二次返回 1 → 成功拿到纹理 ID、上传计数 2。
 - **回归（`tests_v183`）**：冒烟 40/40（基地/第一幕 60fps、无报错）· 引擎专项 ALL PASS · 图层 ALL PASS · 内核回归 ALL OK · 子系统 ALL PASS · perf 19/19 · 打包 20/20 · 视觉等价 8/8（打包 vs 默认冻结帧偶发 headless 相位差，3 次中 2 次全过）。
 - **内核与 APK**：Rust `cargo test` 134 passed；wasm 205,173 B（sha256 `3b318727a4f6eafc0beeab059cd693e179d9ed8859c1ef9eb8aae2becb12002f`）；APK `versionName 1.8.3 / versionCode 28 / 5,830,556 B / md5 4fc12714a50073f24303d02817aaa812`，双 ABI × 双 `.so`（Rust arm64 610,176 B / armv7 436,608 B；C++ arm64 2,387,032 B / armv7 1,557,552 B），`assets/index.html` md5 与仓库一致 `5b321ff1b94b8bc917154e519216234b`。
+
+---
+
+## 15. v1.8.4：启动加载页（首屏先行绘制 + 分块真实装载 + 异步分阶段初始化）
+
+### 15.1 问题与方案
+
+v1.8.3 及之前，`index.html` 把 ~2MB 游戏脚本以 10 个同步 `<script>` 放在 body 尾部，浏览器必须解析并执行完所有脚本（包括 205KB wasm 的 base64 解码与实例化、地图与场景初始化）才第一次绘制。用户在真机/在线页进入软件时看到的是一段白屏或旧画面，直到 `initUI` 同步跑完才出现大厅。
+
+v1.8.4 改为「加载页先画出来，再装载游戏」：
+
+- 把游戏脚本从同步 `<script>` 改为 `<script type="text/plain" data-lv-chunk>` 暂存（不解析、不执行），让 `DOMContentLoaded` 尽快到达；
+- `#bootScreen` 在 HTML 顶部提前存在，DOMContentLoaded 后先画加载页，再由尾部 loader 逐块取出文本创建脚本执行；
+- `initUI` 改为 async，分阶段推进真实进度（地图展开、存档读取、基地/大厅入场、主循环启动），完成后显示 100% 并淡出；
+- 进度值只来自真实执行阶段（每块脚本、每个 UI 初始化步骤），不是定时器模拟；任何一步抛错都会进入失败态并可重试。
+
+### 15.2 改动清单
+
+- **加载页 DOM（`src/body.html`）**：顶部新增 `#bootScreen`（`role=status`、`aria-label=启动加载页`），包含 `.boot-top`（REC 圆点 / 实时日期时间 / SP 信号条 / PLAY）、`.boot-kicker`「白牧会 · 第七夜 特别放映」、`.boot-title`「血羔晚祷」、`.boot-en`「LAMB VESPERS」、`.boot-rule`（TAPE 07 · LOADING 分隔线）、`#bootStage` 阶段文案、`#bootTrack > #bootFill` 进度条、`#bootPct` 百分比、`#bootHint` 提示、`#bootRetry` 重试按钮（失败态才显示）、`.boot-foot`（`LVEngine · Rust 内核`）。紧跟控制脚本定义 `__lvBootState={pct,done,failed}`、`__lvBootActive`、`__lvBootSet(stage,pct)`（单调不回退，更新文案/进度条/百分比/`aria-valuenow`，>=100 时提示 `LOAD COMPLETE`）、`__lvBootFail(msg)`（加 `.err`、显示原因与重试按钮、置 `__lvBootActive=false`）、`__lvBootHide(instant)`（加 `.done` 后 520ms 加 `.hidden` 并 `display:none`；`instant=true` 立即隐藏；若已 failed 则忽略；置 `__lvBootDone=true`）。重试按钮 `location.reload()`。
+- **加载页样式（`src/style.css`）**：`#bootScreen` 固定全屏、`z-index:9000`（高于覆盖层 72，低于引擎门 99999）；径向暗褐/黑底 + 颗粒 + 扫描线 + 顶部红晕；标题乳白字带红/青错位阴影；红色渐变进度条带 `bootSheen` 流光（`transform:translateX` 动画）；底部等宽字；`@media (max-height:420px)` 紧凑布局适配横屏手机；`prefers-reduced-motion: reduce` 关闭流光/闪烁动画；`.done` 透明度过渡 520ms，`.hidden` 设置 `display:none` 并移除指针拦截。
+- **分块装载（`build.py`）**：`CHUNKS` 四块：
+  1. `engine.js + native_render.js` →「正在装载 LVEngine 内核与渲染桥…」16%
+  2. `audio.js + world.js` →「正在展开黑水牧场与四幕地图…」36%
+  3. `core.js + combat.js + interior.js + render.js` →「正在唤醒羔群与渲染管线…」58%
+  4. `evac.js + ui.js` →「正在校准胶片与界面…」78%
+  每块输出 `<script type="text/plain" data-lv-chunk="i" data-stage="…" data-pct="…">`，保留源码文本供静态检查与调试；wasm 仍为 `<script type="application/octet-stream" id="lvWasm">`（在分块前）。尾部追加 `BOOT_LOADER` classic script：`DOMContentLoaded`/立即 `start()` → `__lvBootSet('正在启动加载器…', 8)` → double-rAF 让加载页完成首屏绘制 → 逐块：`__lvBootSet(stage,pct)` → double-rAF → 创建 `<script>` 赋 `textContent` 追加到 body 执行后移除 → double-rAF → 下一块；监听 `window.error` / `unhandledrejection`，仅在 `__lvBootActive && !__lvBootDone` 时 `fail()`；每 250ms 检查 `#lvEngGate` 存在则 `__lvBootHide(true)`；20 秒 watchdog 在未完成且无 gate 时 `__lvBootFail('初始化超时，请检查网络或存储空间后重试')`。
+- **异步分阶段 UI 启动（`src/ui.js`）**：新增 `_bootUiStarted` 防重入、`_bootFrame()`（double-rAF 让出绘制帧）、`_bootSet()`、`_bootFinishUi()`（存在 `#lvEngGate` 时立即隐藏加载页；否则置 `window.__lvBootOk=true`、上报 100%「加载完成」、120ms 后 `__lvBootHide(false)` 淡出）。`initUI` 改为 `async function`：
+  - 82%「正在初始化界面与键位…」：`resizeView` / `applyEngineSettings` / mouse 居中 / coarse pointer 开触屏模式 / `bindEvents` / `refreshKeyHints` / `updateSoundLabels` / `updateChapterSelect` / `updateMenuClock` + 两个定时器（全部包在 `safe()` 里，异常写入 `__lvBootErrs`，不阻断后续）。
+  - 89%「正在读取存档与章节进度…」：沿用 `SAVE.baseUnlocked || allChaptersCleared()` 判定与 `__lvHealBase` 存档自愈，写回存档。
+  - 93%「正在载入破晓基地…」或「正在整理四幕片盘…」：已通关直接 `startBase({quiet:true,fromLoad:true})`，异常退回按真实存档刷新后的大厅（不显示静态 0/4 模板）；未通关则清空覆盖层、`showOnly('menu')` 显示大厅。
+  - 97%「正在启动引擎主循环…」：`startEngineLoop()` 后进入 `_bootFinishUi()`，100% 完成并淡出。
+  - 原 `DOMContentLoaded` 入口保持不变，`initUI()` 返回 Promise 被忽略，行为兼容旧测试等待。
+- **版本**：`VERSION 1.8.4 / version_code 10804`、Cargo 1.8.4、Android `versionName 1.8.4 / versionCode 29`、CI `VERSION_NAME=1.8.4 VERSION_CODE=29`；Rust wasm 与双 ABI `.so` 重建；JavaScript 逻辑除 `ui.js` 启动流程外无改动，C++ 渲染库沿用 v1.8.3。
+
+### 15.3 验证结果
+
+- **加载页专项探针（Playwright，844×390 手机横屏 + 触屏 + CPU×4 节流，`/tmp/probe_boot_v184.py`）**：
+  - 进度严格单调：`8%（启动加载器）→ 16%（装载内核与渲染桥）→ 36%（展开地图）→ 58%（唤醒羔群与渲染管线）→ 78%（校准胶片与界面）→ 82%（初始化界面与键位）→ 89%（读取存档与章节进度）→ 93%（整理四幕片盘）→ 97%（启动引擎主循环）→ 100%（加载完成）`，无回退。
+  - 加载页在脚本执行期间可见（截图取样 58% 时显示完整 VHS 加载界面：REC / 标题 / TAPE 07 · LOADING / 阶段文案 / 进度条 / 百分比 / Rust 内核脚注），无 JS 报错（`pageerror`/`console.error` 均 0）。
+  - 完成后 `#bootScreen` class = `done hidden`、`display:none`，不遮挡/拦截大厅点击；`appState=menu`、`LV_DEBUG.bootReport().ok=true`、`LVEngine.version=1.8.4`；全流程在节流×4 下约 2.0s（含 520ms 淡出与 120ms 停留），无节流桌面下约 0.4–0.6s。
+  - `#lvEngGate` 路径：当内核不可用时 loader/gateTimer 直接隐藏加载页，引擎门 `z-index:99999` 显示在最上层（引擎专项 F 段覆盖）。
+- **回归（`tests_v184`，由 `tests_v183` 全量派生）**：冒烟 40/40（基地/第一幕 60fps、无报错）· 引擎专项 ALL PASS · 图层专项 ALL PASS（含源码常量检查）· 内核回归 ALL OK（首次运行受 headless 时序影响降档锁定断言抖动，复跑通过）· 子系统 ALL PASS · perf 19/19 · 打包 20/20（首次一项每帧调用受负载抖动，复跑通过）· 视觉等价 8/8。
+- **内核与 APK**：Rust `cargo test` 134 passed；wasm 205,173 B（sha256 `76661141974988c3bb14881154762c423d51c4d2dec56a0805fa3ce13ee5f5ce`）；APK `versionName 1.8.4 / versionCode 29 / 5,830,556 B / md5 62cec305569d0115bbe85b8f496e0ee8`，双 ABI × 双 `.so`（Rust arm64 610,176 B / armv7 436,608 B；C++ arm64 2,387,032 B / armv7 1,557,552 B），`assets/index.html` 与仓库 `index.html` md5 一致 `00d9cdd51d912fb5f14454d072107786`；aapt 校验包名 `com.lambvespers.game`、minSdk 24、targetSdk 34。
