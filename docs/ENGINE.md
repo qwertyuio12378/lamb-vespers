@@ -1,4 +1,4 @@
-# LVEngine v2.0.1 —— 商用引擎技术文档
+# LVEngine v2.0.2 —— 商用引擎技术文档
 
 > LVEngine 是《血羔晚祷 · LAMB VESPERS》背后的**自研 2D 游戏引擎**。内核用 Rust 编写（零 unsafe 依赖、std only，Android 侧仅加 `jni` crate），经两条桥同时服务两种运行载体：
 > - **Web / WebView**：`wasm32-unknown-unknown` → `lvengine.wasm`（内嵌进 `index.html`，base64 单文件零外部请求）
@@ -997,3 +997,44 @@ APK 原生 GL 渲染路径下，**开枪后**与**刚进入游戏/切章节时**
   - 探针：`probe_login189.py` **64 passed, 0 failed**；`probe_pacing188.py` FAILS `[]`；`probe_native_gl189.py` FAILS `[]`；`probe_respack1813.py`（内嵌 v2.0.1 包）FAILS `[]`（资源包接管 `tileBakes=0`、648² WebP 直传、`?pack=off` 回退正常）。
 - **说明**：以上为无真机的离线/静态与 mock 验证；天玑 7300 真机实际帧率仍需用户在设备上体验确认，若仍有卡顿场景可继续按具体场景压低剩余填充（港区 512² 分块 0.81× 与基地静态层 1.0× alpha 混合为下一候选）。
 
+---
+
+## 27. v2.0.2：静态围墙预合成进底图（2.13× → 1.13× 覆盖）+ 预取队列修复
+
+> 用户继续反馈「太卡」。v2.0.1 把基地中心（base_center）的覆盖倍率从 3.37× 压到 2.13×，剖析显示剩下的 2.13× 几乎全是「不透明 bg 1.00× + 整层静态围墙 alpha 混合 1.00×」——静态围墙层每帧对整屏 6 块 648² 再做 6 次 `blend0` alpha 混合。v2.0.2 把静态围墙与背景在**构建期资源包**里合成一张不透明 WebP，运行时整层跳过静态绘制，覆盖倍率降到接近理论下限 1.0×；同时修复资源包就绪队列被远端预取顶出的问题。
+
+### 27.1 根因（v2.0.1 剖析，真视口交集统计）
+- **基地中心 `base_center`**：总覆盖 **2.13×** = 不透明 bg 1.00×（6 块 648² `blend3`）+ 静态围墙层 1.00×（6 块 648² `blend0` alpha 混合）+ 动态精灵 0.09× + `lighter` 光晕 0.037×。
+- **基地大门 `base_gate`**：**2.20×**；港区 `harbor`：**2.15×**。
+- 静态分块每级 35 块中只有 13 块非空，却整层逐帧混合；DOM 变更剖析显示基地静止 2 秒仅 4 次 mutation，minimap canvas 约 13.5 次/s `fillRect`，HUD 不是主要开销。
+- 资源包预取一次最多 30 块，超过就绪队列 `READY_MAX=10`，FIFO 把离中心最近的可见块顶出去——打开升级面板后预取的下一级围墙分块在真正升级时反而 `take` 不到，需要现场异步解码。
+
+### 27.2 改动清单
+1. **构建期静态围墙合成底图**（`tools_build_respack.py`）：对 4 个围墙等级（0..3）把非空静态 tile 与同坐标 `bg|7|ix,iy` 用 PIL `alpha_composite` 合成**不透明 RGB WebP**（quality=90, method=4），写入新键 `bgc|7|{lv}|{ix},{iy}`（13 块 × 4 级 = 52 块，+1,271,432 B）；manifest 增加 `comp:[0,1,2,3]`；静态条目追加第三项 trim bbox `[x0,y0,x1,y1]`（52 个非空 + 88 个空 `[0,0,0,0]`）。抽检 4 块合成图 alpha 全 255，与运行时 `alpha_composite(bg, static)` 平均绝对差 0.23~0.52。
+2. **资源包运行时**（`src/respack.js`）：`R.keyForDraw(kind, mapId, wallLv, ix, iy)` 在 map 7 且该围墙等级有复合块时优先返回 `bgc` 键；`R.hasComp(lv)` / `R.trim(key)` 暴露复合与 trim 元数据；`parsePack` 写入 `S.comp`；`preloadAround` 改用 `keyForDraw`，并把单次预取上限从 30 改为 `READY_MAX=10`（只预取离中心最近的 10 块），避免 FIFO 顶出可见块。
+3. **引擎分块层**（`src/engine.js`）：`_packKey` 走 `keyForDraw`；`_adoptPackCanvas(set,id,ix,iy,cv,pk)` 写入 `cv.__lvTrim`；`_requestPackTile` 传 `pk`；`_bakeTile` 复用画布时清 `cv.__lvTrim=null`。
+4. **原生绘制记录器**（`src/native_render.js`）：`P.drawImage` 对 `img.__lvTrim` 与源矩形求交，按线性映射裁剪目标 quad 与源矩形/UV；空块直接 return（零绘制、零 `T` 命令）。
+5. **渲染入口**（`src/render.js`）：`drawWorldBgDirect` hub 分支底色键改为 `'hubBg|'+mapId+'|'+wallLv+'|'+hw`；`drawHubStaticLayer` 在 `mapId===7 && 原生 GL 路径 && 非室内 && 资源包就绪 && hasComp(wallLv) && L.drawTiles 可用` 时整层跳过 static `drawTiles`（保留灯晕 / 近梯高亮 / 基地角楼，`fxLevel<=0` 时提前 return）；网页 Canvas2D 与 `?pack=off` 回退原逻辑。
+6. **预取联动**（`src/ui.js`、`src/core.js`）：新增 `packPreloadHub(wallLv,x,y)` 给 hub 预取带上真实 wallLv、有复合底图时跳过静态预取，替换 `startBase` 与加载页的调用；打开升级面板时预取下一级围墙（`packPreloadScene(7,'bg',wl+1,…)`）；`buyUpgrade('wall')` 写档前预取 `min(3,lv+1)`。
+7. **DOM 合成减负**（`src/style.css`）：`html.lv-native-gl` 下禁用全部 `backdrop-filter`（原生模式下登录/暂停/设置/结算面板不再做背景模糊）。
+8. **版本全链路**：`engine.js` / `respack.js` / `build.py` / `tools_build_respack.py` / `Cargo.toml` / `lib.rs` VERSION **2.0.2**（`version_code=20002`）、`PACK_FILE=lamb-respack-v2.0.2.bin`、C++ `LVGL_CPP_VERSION "2.0.2"`、`build.gradle` versionCode **41** / versionName 2.0.2、workflow `VERSION_NAME=2.0.2 VERSION_CODE=41`、`ui.js` 公告新增 v2.0.2 条目；登录页版本号 `2.0.2.20002`。
+
+### 27.3 产物与校验值（v2.0.2 / versionCode 41）
+- **Rust 内核**：`cargo test --release` **137 passed**；`rust/lvengine.wasm` 209,135 B / sha256 `31357f1e58dce1feed7a7864f6bb8423d4723c51e09515eac542ee5b5936c617`；`liblvengine.so` arm64 618,784 B / armv7 442,264 B；`liblvglcpp.so` arm64 2,393,208 B / armv7 1,563,680 B；宿主机 C++ EGL `lvgl_cpp.cpp` smoke PASS。
+- **预烘焙资源包**：`respack/lamb-respack-v2.0.2.bin` **8,804,796 B** / md5 `9a043733fa52fa68766992f8a6481df6` / sha256 `c5eb6734b13aecb468a826d6056c4ef37ab8a7ebfebeeed660e9df4fd38cdb66`；manifest 18,608 B / payload 8,786,176 B；**584 块**（bg 392 块 7,059,784 B；static 140 块 454,960 B；**bgc 52 块 1,271,432 B**，均 24,450 B）；`comp:[0,1,2,3]`。
+- **单文件 index.html**：**14,376,732 B** / md5 `436a9916d7e12a86865a64cc52b63f7e` / sha256 `acfa8eecf99763af00f0557399932dbfe1a6749ccb646de57d362d3b0101aa18`；仓库根 `index.html`、`android/app/src/main/assets/index.html`、APK 内 `assets/index.html` 与交付目录副本 md5 完全一致。
+- **APK**：`apk/lamb-vespers-v2.0.2.apk` **14,682,012 B** / md5 `24c29bf952d4b54ee3d7bc14ea4510ec` / sha256 `70a44f279362b4ce10f2084d6e060f29a3e032dd13c2719e1d90641114624c26`；`aapt`：`com.lambvespers.game` versionName **2.0.2** / versionCode **41** / minSdk 24 / targetSdk 34；双 ABI 均含新 `liblvengine.so` + `liblvglcpp.so`；`classes.dex` 含 `glSetSurfaceScale`；`apksigner` v2/v3 通过。
+
+### 27.4 剖析与验证（无 Android 模拟器、无真机；headless + mock 原生 GL / 静态校验）
+- **纹理覆盖倍率复测（mock C++ 原生 GL 录制，`prof202b_v202.py`）**：
+  - `base_center`：**2.13× → 1.1294×**（`blend3` 1.0× = 6 块 648² 不透明直绘，`blend0` 0.093×，`blend1` 0.037×，lines 102）；**static 层 0 次绘制**。
+  - `base_gate`：**2.20× → 1.1991×**（`blend3` 1.0× = 3 块，`blend0` 0.143×，`blend1` 0.056×，lines 165）。
+  - `harbor`：**2.15× → 1.1540×**（`blend3` 1.0× = 6 块，`blend0` 0.117×，`blend1` 0.037×，lines 99）。
+- **关闭资源包回退（`?pack=off`）**：仍可运行时烘焙，`tileBakes=7 / tilePacks=0`，无 JS 报错。
+- **升级过渡**：打开升级面板 600ms 后就绪队列可命中可见 lv1 复合块（`bgc|7|1|6,4` 等）；升级后关键 set 切到 `hubBg|7|1|14080x10240` 且 `compBg` 生效（可见 6 块、资源包 6、复合 4）；升级首帧异步纹理上传未完成时 5 块走 256² 预览兜底（1 帧 `blend0`），下一帧即 5 块 `blend3`，随后 6 块全 `blend3`；所有 tile `__lvOpaque=1`。此为一次性短过渡帧（非黑屏）。
+- **回归测试（`tests_v202`，版本/路径同步 2.0.2）**：
+  - `smoke_v163.py`：自检 **40/40** `overall=True`，第一幕 ~59.9fps，无 JS 报错。
+  - `test_engine163.py`、`test_engine163_regress_engine.py`、`test_engine163_regress_subsystems.py`、`test_engine163_layer.py`：全部 ALL PASS / ALL OK（40 项自检、基地/第一幕 60fps）。
+  - `probe_respack1813.py`（v2.0.2 包）：PASS — 584 块 / 8,804,796 B / embedded；`hasComp(0)`；可见 6 块中 4 块 `bgc` + 2 块普通 bg；`static.set===false`、`tileBakes===0`、648² WebP 直传；`?pack=off` 回退正常。
+  - `probe_native_gl189.py` FAILS `[]`；`probe_login189.py` 64 passed 0 failed；`test_perf164.py` 19 passed 0 failed；`test_pack163.py` 重跑 **20 passed 0 failed**（base_idle 2.0 / base_move 2.1 / ch1_idle 3.0 / ch1_move 4.1 calls/frame；首跑 ch1_idle 偶发 3.5+ 为帧计数抖动，重跑通过）。
+- **说明**：以上均为离线/静态/mock 验证，未启动 Android 模拟器；天玑 7300 真机实际帧率需在设备上体验确认。剩余每帧开销已接近下限：1.0× 不透明底图直绘 + 0.09~0.14× 动态混合 + 0.037× 加色光晕 + WebView HUD 合成。
