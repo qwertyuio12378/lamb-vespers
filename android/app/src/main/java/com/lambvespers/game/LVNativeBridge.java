@@ -1106,6 +1106,14 @@ public final class LVNativeBridge {
         } catch (Throwable t) { return 0; }
     }
 
+    /** v2.0.1：动态分辨率联动 —— DRS 缩放同步给 NativeGLView 的原生 EGL 缓冲（0.8~1.0，非原生路径无副作用） */
+    @JavascriptInterface
+    public void glSetSurfaceScale(final float scale) {
+        final NativeGLView v = glView;
+        if (v == null) return;
+        try { v.setRenderScale(scale); } catch (Throwable ignored) { }
+    }
+
     /** 底层原生 SurfaceView 显隐（2D 回退时隐藏，原生渲染时显示；显隐会触发 Surface 生命周期从而停/启 GL 线程） */
     @JavascriptInterface
     public void glSetVisible(final boolean visible) {

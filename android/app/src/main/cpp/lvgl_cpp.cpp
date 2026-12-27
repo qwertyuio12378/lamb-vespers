@@ -1,5 +1,5 @@
 // ============================================================================
-// 血羔晚祷 · LAMB VESPERS —— LVEngine v2.0.0 C++17 多线程 OpenGL ES 2.0 渲染器
+// 血羔晚祷 · LAMB VESPERS —— LVEngine v2.0.1 C++17 多线程 OpenGL ES 2.0 渲染器
 // ----------------------------------------------------------------------------
 // 与 Rust 渲染器（rust/lvengine/src/glrender.rs）并存，作为 APK 的第二条原生
 // GPU 渲染后端（默认 auto 优先选用，可在设置里切换「C++ 多线程 / Rust GLES」）。
@@ -50,7 +50,7 @@
 #include <utility>
 #include <vector>
 
-#define LVGL_CPP_VERSION "2.0.0"
+#define LVGL_CPP_VERSION "2.0.1"
 
 namespace lvgl {
 
@@ -730,12 +730,15 @@ public:
         glDisable(GL_SCISSOR_TEST);
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         glStencilMask(0xFF);
+        glEnableVertexAttribArray(0); glDisableVertexAttribArray(1); attrib1On_ = false;
         glClearColor(4.f / 255.f, 6.f / 255.f, 5.f / 255.f, 1.f);
         glClearStencil(0);
-        glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+        // v2.0.1：清屏只保留 CMD_START 的一次纯颜色清屏（原来 render 入口 + CMD_START 各清一次颜色+模板，每帧双次全屏清屏）；
+        // 模板缓冲区仅在凹/复合路径绘制时按 bbox scissor 清一次，整帧全屏模板清屏没有必要。
         clip_ = {0.f, 0.f, logicalW_, logicalH_};
         curBlend_ = -1;
         curProg_ = 0;
+        scissorOn_ = false;
         beginFrameVbo();
 
         for (const auto& cmd : frame.cmds) {
@@ -743,10 +746,10 @@ public:
                 case CMD_START:
                     logicalW_ = cmd.logicalW; logicalH_ = cmd.logicalH;
                     clip_ = {0.f, 0.f, logicalW_, logicalH_};
-                    glDisable(GL_SCISSOR_TEST);
+                    glDisable(GL_SCISSOR_TEST); scissorOn_ = false;
                     glViewport(0, 0, surfaceW_, surfaceH_);
                     glClearColor(4.f / 255.f, 6.f / 255.f, 5.f / 255.f, 1.f);
-                    glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+                    glClear(GL_COLOR_BUFFER_BIT);
                     break;
                 case CMD_RECT:
                     drawRect(cmd);
@@ -769,7 +772,7 @@ public:
                     break;
             }
         }
-        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_SCISSOR_TEST); scissorOn_ = false;
         auto t1 = std::chrono::steady_clock::now();
         lastRenderMs_ = std::chrono::duration<float, std::milli>(t1 - t0).count();
         frames_++;
@@ -792,6 +795,7 @@ private:
         GLint uSize = -1, uColor = -1, uAlpha = -1, uGradType = -1, uGradP = -1, uLut = -1, uTex = -1;
     };
     Prog fillProg_, texProg_;
+    bool scissorOn_ = false, attrib1On_ = false;
     GLuint lutTex_ = 0, vbo_ = 0, dynVbo_ = 0;
     size_t vboCap_ = 0, vboUsed_ = 0;
     bool vboNeedGrow_ = false;
@@ -866,6 +870,8 @@ private:
     void setBlend(int blend) {
         if (curBlend_ == blend) return;
         curBlend_ = blend;
+        // v2.0.1：blend=3 为不透明覆盖快路径（整屏不透明背景分块等）：关闭混合，省掉每像素读目标缓冲的混合带宽
+        if (blend == 3) { glDisable(GL_BLEND); return; }
         glEnable(GL_BLEND);
         if (blend == 1) glBlendFunc(GL_ONE, GL_ONE);
         else if (blend == 2) glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_COLOR);
@@ -876,7 +882,13 @@ private:
         sy = (float)surfaceH_ / std::max(1.f, logicalH_);
     }
     void applyClip() {
-        glEnable(GL_SCISSOR_TEST);
+        // v2.0.1：全画布裁剪（绝大多数绘制）不开 scissor，省掉每条绘制命令的 glEnable/glScissor 状态提交
+        bool full = clip_[0] <= 0.001f && clip_[1] <= 0.001f && clip_[2] >= logicalW_ - 0.001f && clip_[3] >= logicalH_ - 0.001f;
+        if (full) {
+            if (scissorOn_) { glDisable(GL_SCISSOR_TEST); scissorOn_ = false; }
+            return;
+        }
+        glEnable(GL_SCISSOR_TEST); scissorOn_ = true;
         float sx, sy; viewScale(sx, sy);
         int x0 = (int)std::floor(std::max(0.f, clip_[0]) * sx);
         int y0 = (int)std::floor(std::max(0.f, clip_[1]) * sy);
@@ -910,6 +922,14 @@ private:
     }
 
     struct VboView { GLuint buf; GLintptr offset; };
+    void attribsFill() {
+        if (!attrib1On_) return;
+        glEnableVertexAttribArray(0); glDisableVertexAttribArray(1); attrib1On_ = false;
+    }
+    void attribsTex() {
+        if (attrib1On_) return;
+        glEnableVertexAttribArray(0); glEnableVertexAttribArray(1); attrib1On_ = true;
+    }
     void useProg(const Prog& p) {
         if (curProg_ != p.id) { glUseProgram(p.id); curProg_ = p.id; }
     }
@@ -972,8 +992,7 @@ private:
         glUniform1f(fillProg_.uGradType, 0.f);
         glUniform4f(fillProg_.uColor, cmd.color[0], cmd.color[1], cmd.color[2], 1.f);
         glUniform1f(fillProg_.uAlpha, cmd.alpha);
-        glEnableVertexAttribArray(0);
-        glDisableVertexAttribArray(1);
+        attribsFill();
         VboView v = pushVbo(verts, 12);
         glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 8, (const void*)(uintptr_t)v.offset);
         glDrawArrays(GL_TRIANGLES, 0, 6);
@@ -991,8 +1010,7 @@ private:
         setBlend(cmd.blend);
         useProg(fillProg_);
         glUniform2f(fillProg_.uSize, logicalW_, logicalH_);
-        glEnableVertexAttribArray(0);
-        glDisableVertexAttribArray(1);
+        attribsFill();
         // v1.8.6 fast path：凸多边形（圆/椭圆/矩形/圆角框等）扇形三角化无重叠，直接着色，无需模板清屏
         if (cmd.convex) {
             setFillPaint(cmd, isGrad);
@@ -1017,7 +1035,7 @@ private:
             int sy0 = std::max(0, (int)std::floor(r[1] * csy) - 1);
             int sx1 = std::min(surfaceW_, (int)std::ceil(r[2] * csx) + 1);
             int sy1 = std::min(surfaceH_, (int)std::ceil(r[3] * csy) + 1);
-            glEnable(GL_SCISSOR_TEST);
+            glEnable(GL_SCISSOR_TEST); scissorOn_ = true;
             glScissor(sx0, std::max(0, surfaceH_ - sy1), std::max(0, sx1 - sx0), std::max(0, sy1 - sy0));
             glClear(GL_STENCIL_BUFFER_BIT);
         }
@@ -1059,8 +1077,7 @@ private:
         glUniform1f(fillProg_.uGradType, 0.f);
         glUniform4f(fillProg_.uColor, cmd.color[0], cmd.color[1], cmd.color[2], 1.f);
         glUniform1f(fillProg_.uAlpha, cmd.alpha);
-        glEnableVertexAttribArray(0);
-        glDisableVertexAttribArray(1);
+        attribsFill();
         VboView v = pushVbo(cmd.verts.data(), cmd.verts.size());
         glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 8, (const void*)(uintptr_t)v.offset);
         glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(cmd.verts.size() / 2));
@@ -1093,8 +1110,7 @@ private:
         glUniform2f(texProg_.uSize, logicalW_, logicalH_);
         glUniform1i(texProg_.uTex, 0);
         glUniform1f(texProg_.uAlpha, cmd.alpha);
-        glEnableVertexAttribArray(0);
-        glEnableVertexAttribArray(1);
+        attribsTex();
         VboView tv = pushVbo(cmd.texVerts.data(), cmd.texVerts.size());
         glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 16, (const void*)(uintptr_t)tv.offset);
         glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 16, (const void*)(uintptr_t)(tv.offset + 8));

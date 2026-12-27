@@ -415,6 +415,7 @@ impl GlRenderer {
     unsafe fn set_blend(&mut self, blend: i32) {
         if self.cur_blend == blend { return; }
         self.cur_blend = blend;
+        if blend == 3 { glDisable(GL_BLEND); return; }        // v2.0.1：不透明覆盖快路径（免混合）
         glEnable(GL_BLEND);
         match blend {
             1 => glBlendFunc(GL_ONE, GL_ONE),                 // lighter

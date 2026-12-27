@@ -18,6 +18,9 @@ public class NativeGLView extends SurfaceView implements SurfaceHolder.Callback 
     private static final String TAG = "LVNativeGL";
     private volatile boolean destroyed = false;
     private int fixedW = 0, fixedH = 0;
+    // v2.0.1：动态分辨率联动 —— JS 侧 Rust DRS 降档时同步下调原生 EGL 缓冲倍率（默认 1.0，最低 0.8），
+    // 让 DRS 真正降低原生 GL 填充率（原来 DRS 只缩 JS 画布，原生 1920 缓冲不变，中端 GPU 降档无效）。
+    private volatile float renderScale = 1f;
 
     public NativeGLView(Context context) {
         super(context);
@@ -37,12 +40,30 @@ public class NativeGLView extends SurfaceView implements SurfaceHolder.Callback 
     private void applyFixedSize(SurfaceHolder holder) {
         int vw = getWidth(), vh = getHeight();
         if (vw < 16 || vh < 16) return;
-        int bw = Math.max(640, Math.min(1920, Math.round(vw * 0.8f)));
+        int baseW = Math.max(640, Math.min(1920, Math.round(vw * 0.8f)));
+        if (baseW > vw) baseW = vw;
+        float rs = renderScale;
+        if (rs < 0.8f) rs = 0.8f; else if (rs > 1f) rs = 1f;
+        int bw = Math.max(480, Math.round(baseW * rs));
         if (bw > vw) bw = vw;
         int bh = Math.max(1, Math.round(bw * (float) vh / vw));
         if (bw == fixedW && bh == fixedH) return;
         fixedW = bw; fixedH = bh;
         try { holder.setFixedSize(bw, bh); } catch (Throwable ignored) { }
+    }
+
+    /** v2.0.1：JS 动态分辨率 DRS 降档时同步下调原生缓冲分辨率（主线程更新，变化 ≥2% 才重建缓冲） */
+    public void setRenderScale(float s) {
+        float v = s;
+        if (v < 0.8f) v = 0.8f; else if (v > 1f) v = 1f;
+        if (Math.abs(v - renderScale) < 0.02f) return;
+        renderScale = v;
+        post(new Runnable() {
+            @Override
+            public void run() {
+                try { applyFixedSize(getHolder()); } catch (Throwable ignored) { }
+            }
+        });
     }
 
     @Override

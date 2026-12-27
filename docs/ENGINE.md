@@ -1,4 +1,4 @@
-# LVEngine v1.8.13 —— 商用引擎技术文档
+# LVEngine v2.0.1 —— 商用引擎技术文档
 
 > LVEngine 是《血羔晚祷 · LAMB VESPERS》背后的**自研 2D 游戏引擎**。内核用 Rust 编写（零 unsafe 依赖、std only，Android 侧仅加 `jni` crate），经两条桥同时服务两种运行载体：
 > - **Web / WebView**：`wasm32-unknown-unknown` → `lvengine.wasm`（内嵌进 `index.html`，base64 单文件零外部请求）
@@ -958,3 +958,42 @@ APK 原生 GL 渲染路径下，**开枪后**与**刚进入游戏/切章节时**
 - **冒烟 / 登录 / 节拍 / 原生 GL（`tests_v200`，`?pack=off`）**：自检 40/40 `overall=True`；登录探针 64 passed 0 failed；节拍探针 10/10；原生 GL mock 全过（无 FAIL）。
 - **引擎与子系统回归**：`test_engine163` ALL PASS（60.5fps，自检 40/40）；`test_engine163_regress_engine` ALL OK；`test_engine163_regress_subsystems` ALL PASS；`test_engine163_layer` ALL PASS；`test_perf164` 19 passed；`visual_diff_v163` 8 passed；`test_pack163`（API 计数页）**20 passed, 0 failed**（基地静止 2.0 calls/f、第一幕静止 3.0 calls/f、第一幕移动 4.1 calls/f）。
 - **APK**：`versionName 2.0.0 / versionCode 39 / 13,256,604 B / md5 f5ec588fd8ba7c63c1d40bdb696ad75c`；aapt 校验包名 `com.lambvespers.game`、minSdk 24、targetSdk 34；内置 `assets/index.html` md5 与单文件一致；双 ABI 均含 `liblvengine.so` + `liblvglcpp.so`；未启动 Android 模拟器，按静态校验、离线探针与 mock 原生桥交付。
+
+---
+
+## 26. v2.0.1：中端 GPU（天玑 7300 / Mali-G615 级）卡顿专项优化
+
+> 用户反馈「太卡了，我天玑 7300 的处理器」。v2.0.1 不新增玩法，只降低每帧 GPU 填充率、混合与原生 GL 状态开销，并保持 v1.8.10 的清晰度约束（原生缓冲 0.8× 起、触屏基准 DPR 1.4、DRS 下限 0.85，不以整体降分辨率换流畅）。
+
+### 26.1 根因定位（v2.0.0 基线，headless Chromium + mock `window.LVNative` C++ GL 录制）
+- **每帧纹理覆盖倍率（overdraw）**：基地中心 `base_center` **3.37×**、基地大门 `base_gate` **2.64×**、外环西 `w_ridge` **1.47×**、港区水边 `s_shore` **1.98×**。其中 648×648 背景 + 静态围墙分块各约 1.0×（合计 2.00×）；基地中心 **21 次 128×128 `lighter` 加色光晕**来自 `LVD.LIGHTS`（r=205 等）占 **1.27× 全屏**，基地大门 0.52×，外环西 0.44×。
+- **光源数量**：`LVD.HUB.LIGHTS` 139 个（base 22 / harbor 17 / road 24 / rim 76，仅 6 个 pulse）；`LVD.HOMESTEAD.LIGHTS` 39 个（36 静态 + 2 boss + 1 pulse）；`LVD.CITY.LIGHTS` 47 个全静态。
+- **原生 C++ 渲染器**：`GlRenderer::render()` 每帧入口 `glClear(COLOR|STENCIL)`，首条 `CMD_START` 又清一次（双次全屏清屏 + 全屏模板清屏，而模板只在凹/复合路径按 bbox scissor 清）；`drawTex` 所有背景分块走 `GL_ONE, GL_ONE_MINUS_SRC_ALPHA`（不透明背景也读目标缓冲）；`applyClip()` 每次绘制都 `glEnable(GL_SCISSOR_TEST)+glScissor` 即使裁剪为全画布；`NativeGLView` 原生 EGL 缓冲固定 `clamp(round(vw*0.8),640,1920)`，JS 侧 Rust DRS 只缩 JS 画布、不缩原生 Surface 视口。
+
+### 26.2 改动清单
+1. **静态点光源预烘进底图与资源包**（`src/render.js`）：新增 `_bakedLightMaps` / `_bakeLightsToCanvas` / `ensureLightsBaked(mapId)` / `_drawRimBakedLights`。map 1（HOMESTEAD）把静态灯（跳过 `boss`/`pulse`）用 `LVWorld.glowBake` + `'lighter'` 铺进 `bgCanvas`；map 4（CITY）铺进 `cityBgCanvas`；map 7（HUB）把与 `northBg/westBg/eastBg/baseBg/harborBg/roadBg` 六个分区画布相交的静态灯分别铺进对应画布（偏移 north `(P,RT)`、west `(RT,RT)`、east `(OX,RT)`、base `(P,P)`、harbor `(P,HY)`、road `(OX,OY)`，`P=H.PAD`、`RT=P-560`），其余外环静态灯标 `rimBaked=1,baked=1`，由 `drawHubBackground` 末尾调用的 `_drawRimBakedLights(g,sx,sy,ex,ey)` 按矩形铺烘（网页背景缓存 `_hubBgPaintRect` 与原生分块 `bakeHubBgRect/__lvPackBakeTile` 共用）。`drawLights` 首行 `if (l.baked || packSkip) continue;`；脉冲信标、boss 灯、拾取物、枪口火光、血池仍动态绘制。
+2. **资源包已就绪时跳过运行时重复抹灯**（`src/render.js` `_packBgReady`）：内嵌资源包已含该地图预烘底图（`bg|1` / `bg|4` / `bg|7`）时，`ensureLightsBaked` 直接标记完成、`drawLights` 跳过静态灯，不再在启动/切图时把 139 盏灯重涂到 6 张 2880 级离屏画布（修复首屏启动顿挫，引擎回归测试帧数恢复正常）。
+3. **不透明背景分块免混合快路径**（`src/native_render.js` + `src/engine.js`）：`_adoptPackCanvas` 与 `_bakeTile` 对 `family==='bg'` 且完整落在 `set.bounds` 内的分块画布设 `cv.__lvOpaque=1`（边界块/静态层/回收复用画布清零）；`drawImage` 在 `source-over && alpha>=0.999 && !isFb && img.__lvOpaque` 时写 `blend=3`。
+4. **C++ 渲染器**（`android/app/src/main/cpp/lvgl_cpp.cpp`，`LVGL_CPP_VERSION "2.0.1"`）：`render()` 去掉入口重复清屏，只在 `CMD_START` 做一次 `glClear(GL_COLOR_BUFFER_BIT)`（不再全屏清模板，模板只在凹/复合路径 bbox scissor 清）；`setBlend(3)` → `glDisable(GL_BLEND)`；`applyClip()` 对全画布裁剪直接关 scissor（新增 `scissorOn_` 跟踪，stencil 清屏后置 true）；新增 `attribsFill()/attribsTex()` 缓存 `attrib1On_`，帧首重置顶点属性状态。
+5. **Rust GL 回退渲染器**（`rust/lvengine/src/glrender.rs`）：`set_blend` 增加 `blend==3 → glDisable(GL_BLEND)`，与 C++ 后端行为一致。
+6. **原生 DRS 联动**：`NativeGLView.java` 新增 `volatile float renderScale=1f` 与 `setRenderScale(float)`（钳制 0.8..1.0，变化 ≥0.02 才 `post` 主线程调用 `applyFixedSize`）；`applyFixedSize` 先算 `baseW=clamp(round(vw*0.8),640,1920)` 再乘 `renderScale`（下限 480）。`LVNativeBridge.java` 新增 `@JavascriptInterface public void glSetSurfaceScale(final float scale)` 转 `glView.setRenderScale(scale)`；`src/engine.js` `_tickNative` 在 `drs.scale=res.drs` 后按阈值 0.04 调用 `LVNative.glSetSurfaceScale`（仅 `LVNativeRender.active` 时）。
+7. **版本与公告**：`engine.js`/`respack.js`/`tools_build_respack.py`/`Cargo.toml`/`Cargo.lock`/`lib.rs` VERSION 2.0.1（`version_code=20001`）；`build.gradle` versionCode 40 / versionName 2.0.1；workflow `VERSION_NAME=2.0.1 VERSION_CODE=40`；`build.py` 指向 `respack/lamb-respack-v2.0.1.bin`；登录页公告新增 v2.0.1「真机卡顿专项 · 中端 GPU 优化」。
+
+### 26.3 产物与校验值（v2.0.1 / versionCode 40）
+- **Rust 内核**：`cargo test --release` 137 passed；`rust/lvengine.wasm` 209,135 B / sha256 `9eb0c93bc6a7395f92654e2b07b94363a168a7b6d2f25d6689a1a45b3429f72c`（base64 278,848）；`liblvengine.so` arm64 618,784 B / armv7 442,248 B；`liblvglcpp.so` arm64 2,393,208 B / armv7 1,563,680 B。
+- **预烘焙资源包**：`respack/lamb-respack-v2.0.1.bin` **7,530,100 B** / md5 `a6e6d5d89c6161d4aeb1dda109c07d7f` / sha256 `5d1ab58d59d0ac26df188c0286a6fb8f273149e6de85f3a8e5a910d72fb72092`，532 块（bg 392 块 7,059,784 B 均 18,009 B；static 140 块 454,960 B 均 3,249 B），manifest 15,344 B / payload 7,514,744 B；内嵌 `#lvRespack` base64 10,040,136 字符。
+- **单文件 index.html**：**12,671,505 B** / md5 `9867146bacd576297aa4c6649a191b04`；仓库根 `index.html`、`android/app/src/main/assets/index.html`、APK 内 `assets/index.html` 与交付目录副本 md5 完全一致。
+- **APK**：`apk/lamb-vespers-v2.0.1.apk` **13,404,060 B / md5 `f3c938dc8c087ccb26ebe8b63d0fd710`**；`aapt`：`com.lambvespers.game` versionName 2.0.1 / versionCode 40 / minSdk 24 / targetSdk 34；双 ABI 均含新 `liblvengine.so` 与 `liblvglcpp.so`；`classes.dex` 含 `glSetSurfaceScale`；`apksigner` v2/v3 校验通过。
+
+### 26.4 验证（无 Android 模拟器、无真机；离线探针 + headless mock + 宿主机 EGL）
+- **宿主机 C++ EGL 回归**：`g++ -std=c++17 -DLVGL_HOST_TEST -O2 lvgl_cpp.cpp -lEGL -lGLESv2` 编译通过；`smoke` PASS、`hole` PASS；新增 64×64 `capture` 帧（不透明 `blend=3` 贴图 + `C/U` scissor 裁剪）逐像素校验：裁剪外蓝 `(0,0,255)`、裁剪内绿 `(0,255,0)`，与 v2.0.0 渲染结果一致。
+- **overdraw 复测（headless CPU mock C++ 原生录制）**：`base_center` 3.37→**2.13**（128×128 加色光晕 1.27×→**0.04×**，21→12 次）；`base_gate` 2.64→**2.13**（0.52→0）；`w_ridge` 1.47→**1.05**（外环 rim 光 0.44→0.01）；`s_shore` 1.98→1.95；648² 分块 2.00× 不变。
+- **资源包 + 原生 mock（默认内嵌包）**：`LVResPack {ready:true, ver:'2.0.1', src:'embedded', count:532, err:''}`；`LVEngine.version='2.0.1'`；基地一帧 `ops=106 / T=83`：`blend3=6`（6 块可见不透明 bg 全走免混合）、`blend0=36`、`blend1=41`、`blend2=0`；20 个缓存 bg 分块 20/20 标 `__lvOpaque`；mock `glSetSurfaceScale` 收到 `1`；无 JS 报错。
+- **截图对比（Canvas2D 路径，pack=off，3840×780，每点传送后 1.6s）**：基地 mean abs RGB diff 2.66/2.0/1.12、像素差 >8 占 4.74%；基地大门 1.08/0.84/0.51、0.1%；外环西 8.54/8.55/6.41、26.27%（整体平均亮度 101.6→103.7，仅 +2，主要来自区域标题横幅与光晕渐变核形状）；目视基地截图暖色路灯光晕保留、无接缝。
+- **回归测试（`tests_v201`，版本/路径同步 2.0.1）**：
+  - `smoke_v163.py`：自检 **40/40** `overall=True`，第一幕 59.5fps，无 JS 报错。
+  - `test_engine163_regress_engine.py` ALL OK；`test_engine163_regress_subsystems.py` ALL PASS；`test_engine163_layer.py` ALL PASS；`test_engine163.py` ALL PASS。
+  - `test_perf164.py` **19 passed, 0 failed**；`test_pack163.py`（wasm 导出计数包装页）**20 passed, 0 failed**。
+  - 探针：`probe_login189.py` **64 passed, 0 failed**；`probe_pacing188.py` FAILS `[]`；`probe_native_gl189.py` FAILS `[]`；`probe_respack1813.py`（内嵌 v2.0.1 包）FAILS `[]`（资源包接管 `tileBakes=0`、648² WebP 直传、`?pack=off` 回退正常）。
+- **说明**：以上为无真机的离线/静态与 mock 验证；天玑 7300 真机实际帧率仍需用户在设备上体验确认，若仍有卡顿场景可继续按具体场景压低剩余填充（港区 512² 分块 0.81× 与基地静态层 1.0× alpha 混合为下一候选）。
+
