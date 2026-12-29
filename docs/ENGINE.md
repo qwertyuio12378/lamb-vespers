@@ -1084,3 +1084,23 @@ APK 原生 GL 渲染路径下，**开枪后**与**刚进入游戏/切章节时**
 - **C++ 合批像素等价**：宿主机 `lvgl_host_v204` smoke PASS、hole PASS；真实导出基地帧（1182×546，202 ops）drawCalls **193 → 21**，第一幕帧（60 ops）**52 → 4**；与 v2.0.3 旧版渲染输出逐字节 `cmp` 一致（base / ch1 / 合成复杂帧三组像素 diff = 0）。
 - **回归（`tests_v204`）**：`smoke_v163.py` 40/40、`test_engine163.py` ALL PASS、`test_engine163_layer.py` ALL PASS、`test_engine163_regress_engine.py` ALL OK、`test_engine163_regress_subsystems.py` ALL PASS、`probe_respack1813.py` FAILS `[]`、`probe_native_gl189.py` FAILS `[]`、`probe_login189.py` 64/64、`probe_pacing188.py` FAILS `[]`、`test_perf164.py` 19/19、`test_pack163.py` 20/20、`probe_v203_pacing_gpu.py` 6/6。
 - **说明**：以上为离线/静态/mock 验证，未启动 Android 模拟器；真机天玑 7300 的实际帧率需设备体验确认。
+
+## 30. v2.0.5：凹多边形耳切三角化合批（模板缓冲兜底路径再瘦身）
+
+> 承接 v2.0.4 的原生 GL 顶点色合批：凸多边形、矩形与描边已并入合批，但角色/道具矢量部件里仍有大量**单子路径凹多边形**（圆环折线、齿轮、不规则轮廓等）只能走模板缓冲两遍法——每填充一次要全屏/包围盒清模板 + 模板写入 + 模板测试覆盖，固定产生 2 次 draw call 和额外填充率。本轮把简单凹多边形在 CPU 端做耳切三角化后直接并入同一顶点色合批，不新增玩法、不降清晰度。
+
+### 30.1 改动清单
+1. **C++ 渲染器（`android/app/src/main/cpp/lvgl_cpp.cpp`）**：`PreparedCmd` 新增 `bool triangulated`；新增 `triangulateSimple(sp, verts)`：按鞋带面积判定绕向，逐顶点做严格凸耳判定（`cross * orient > 1e-7`）并排除其他顶点落入耳三角内部（边界/共线点不算遮挡），成功输出 `n-2` 个三角形；自交、退化面积、带孔/多子路径返回 false 回退模板缓冲。`buildFillGeometry()` 新增 `triOut` 输出，单子路径非凸先在 CPU 三角化；`CMD_FILL` 合批条件放宽为 `alpha > 0.001 && (convex || triangulated)`。`CMD_GRAD` 保持原路径。`LVGL_CPP_VERSION = "2.0.5"`。
+2. **Rust 渲染器（`rust/lvengine/src/glrender.rs`）**：新增独立函数 `triangulate_simple()`（与 C++ 相同的绕向/凸耳/点包含判定与 `n-2` 三角形数量校验，失败返回 `None`）；`draw_fill_raw` 在纯色、单子路径、非凸且 `grad.is_none()` 时调用，成功后 `batch_add` 并入顶点色合批并提前返回，失败继续走原模板缓冲路径。渐变与多子路径（带孔）仍走模板缓冲。
+3. **版本全链路**：`engine.js` VERSION、`respack.js` VERSION/PACK_FILE、`build.py` PACK_PATH、`tools_build_respack.py`、`ui.js` 公告、`rust/lvengine/src/lib.rs` VERSION **2.0.5** / `version_code=20005`、`Cargo.toml`/`Cargo.lock`、`lvgl_cpp.cpp`、`android/app/build.gradle` versionCode **44** / versionName **2.0.5**、workflow `VERSION_NAME=2.0.5 VERSION_CODE=44`、`respack/lamb-respack-v2.0.5.bin`。
+
+### 30.2 产物与校验值（v2.0.5 / versionCode 44）
+- **Rust**：`cargo test --release` **137 passed**；`rust/lvengine.wasm` 209,135 B / md5 `f349c89ebf872dc642683c31d299ce45` / sha256 `15bdada3ff1826852684d17a7c599fdf6cc63a7f25c2b0f09ff9a5e319de8b0b`；`liblvengine.so` arm64 622,704 B / armv7 445,056 B；`liblvglcpp.so` arm64 2,400,072 B / armv7 1,571,068 B。
+- **预烘焙资源包**：`respack/lamb-respack-v2.0.5.bin` **8,804,796 B** / md5 `8d678138393a9d0ff680877cabac6df3` / sha256 `b01dced7f9ea062f6280d3fe3e48b517b8e02c6abfb09de00e573926e938e931`；584 块（bg 392 / static 140 / bgc 52），仅 manifest `v` 由 2.0.4 更新为 2.0.5（同长度替换）。
+- **单文件 index.html**：**14,382,948 B** / md5 `1a2d1de44c3b8bc66bedda479912c2b1` / sha256 `ffb785f2ab1ac51a6674c5c489d0a8343417a8168765e15c5292c173106e16a2`；仓库根、Android assets、APK 内 `assets/index.html`、交付目录副本 md5 一致。
+- **APK**：`apk/lamb-vespers-v2.0.5.apk` **14,739,356 B** / md5 `6cabafe46eddceaa0e9709c7df8c1117` / sha256 `27c20528c94379cde5f32c5bc7f03f287401d51b2d2b2a0e62b1c3933da45172`；`aapt`：`com.lambvespers.game` versionName **2.0.5** / versionCode **44** / minSdk 24 / targetSdk 34；`classes.dex` 含 `glSetFrameRate`；`apksigner` v2/v3 通过。
+
+### 30.3 验证（无 Android 模拟器、无真机；宿主机 EGL + headless + mock）
+- **C++ 像素等价（v2.0.4 vs v2.0.5 同帧对比）**：宿主机 `lvgl_host_v205` smoke PASS、hole PASS；基地真实帧（1182×546，202 ops，空纹理）drawCalls **21 → 5**；综合矢量测试帧（320×180，119 ops，1 纹理）drawCalls **93 → 6**；第一幕帧（60 ops）4 → 4（该帧无凹填充）。三组 PPM 输出 `cmp` 与 v2.0.4 逐字节一致（pixel diff = 0）。基地帧 7 个凹填充中有 2 个（含 1 个 45 点自交/退化部件）耳切失败仍回退模板缓冲，故剩 4 次模板 pass + 1 次合批 = 5 draw call。
+- **回归（`tests_v205`）**：`smoke_v163.py` 40/40、`test_engine163.py` ALL PASS、`test_engine163_layer.py` ALL PASS、`test_engine163_regress_engine.py` ALL OK、`test_engine163_regress_subsystems.py` ALL PASS、`probe_respack1813.py` FAILS `[]`、`probe_native_gl189.py` FAILS `[]`、`probe_login189.py` 64/64、`probe_pacing188.py` FAILS `[]`、`test_perf164.py` 19/19、`test_pack163.py` 20/20（`/tmp/index_v205_api.html`）、`probe_v203_pacing_gpu.py` 6/6。
+- **说明**：以上为离线/静态/mock 验证，未启动 Android 模拟器；真机天玑 7300 的实际帧率需设备体验确认。

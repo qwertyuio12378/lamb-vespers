@@ -328,6 +328,65 @@ struct Gradient {
     stops: Vec<(f32, [f32; 4])>,
 }
 
+/// v2.0.5：简单凹多边形耳切三角化（返回三角形顶点平铺 [x,y]*3n；自交/退化/带孔返回 None 由模板缓冲兜底）
+fn triangulate_simple(sp: &[[f32; 2]]) -> Option<Vec<f32>> {
+    let n = sp.len();
+    if n < 3 { return None; }
+    let mut area2 = 0.0f64;
+    for i in 0..n {
+        let a = sp[i]; let b = sp[(i + 1) % n];
+        area2 += a[0] as f64 * b[1] as f64 - b[0] as f64 * a[1] as f64;
+    }
+    if area2.abs() < 1e-6 { return None; }
+    let orient = if area2 > 0.0 { 1.0 } else { -1.0 };
+    let cross = |a: [f32; 2], b: [f32; 2], c: [f32; 2]| -> f64 {
+        (b[0] as f64 - a[0] as f64) * (c[1] as f64 - b[1] as f64) -
+        (b[1] as f64 - a[1] as f64) * (c[0] as f64 - b[0] as f64)
+    };
+    let in_tri = |a: [f32; 2], b: [f32; 2], c: [f32; 2], p: [f32; 2]| -> bool {
+        let d1 = ((b[0] as f64 - a[0] as f64) * (p[1] as f64 - a[1] as f64) -
+                  (b[1] as f64 - a[1] as f64) * (p[0] as f64 - a[0] as f64)) * orient;
+        let d2 = ((c[0] as f64 - b[0] as f64) * (p[1] as f64 - b[1] as f64) -
+                  (c[1] as f64 - b[1] as f64) * (p[0] as f64 - b[0] as f64)) * orient;
+        let d3 = ((a[0] as f64 - c[0] as f64) * (p[1] as f64 - c[1] as f64) -
+                  (a[1] as f64 - c[1] as f64) * (p[0] as f64 - c[0] as f64)) * orient;
+        d1 >= -1e-9 && d2 >= -1e-9 && d3 >= -1e-9
+    };
+    let mut idx: Vec<usize> = (0..n).collect();
+    let mut tris: Vec<f32> = Vec::with_capacity((n - 2) * 6);
+    let mut guard = 0usize;
+    let limit = n * n + 8;
+    while idx.len() > 3 && guard < limit {
+        guard += 1;
+        let m = idx.len();
+        let mut ear: Option<usize> = None;
+        for i in 0..m {
+            let ia = idx[(i + m - 1) % m]; let ib = idx[i]; let ic = idx[(i + 1) % m];
+            let (a, b, c) = (sp[ia], sp[ib], sp[ic]);
+            if cross(a, b, c) * orient <= 1e-7 { continue; }
+            let mut contains = false;
+            for j in 0..m {
+                let ip = idx[j];
+                if ip == ia || ip == ib || ip == ic { continue; }
+                let p = sp[ip];
+                if (p[0] == a[0] && p[1] == a[1]) || (p[0] == b[0] && p[1] == b[1]) || (p[0] == c[0] && p[1] == c[1]) { continue; }
+                if in_tri(a, b, c, p) { contains = true; break; }
+            }
+            if contains { continue; }
+            tris.extend_from_slice(&[a[0], a[1], b[0], b[1], c[0], c[1]]);
+            ear = Some(i);
+            break;
+        }
+        match ear { Some(i) => { idx.remove(i); }, None => return None }
+    }
+    if idx.len() == 3 {
+        let (a, b, c) = (sp[idx[0]], sp[idx[1]], sp[idx[2]]);
+        tris.extend_from_slice(&[a[0], a[1], b[0], b[1], c[0], c[1]]);
+    }
+    if tris.len() != (n - 2) * 6 { return None; }
+    Some(tris)
+}
+
 pub struct GlRenderer {
     fill: FillProg,
     tex: TexProg,
@@ -622,6 +681,14 @@ impl GlRenderer {
             if self.batch_blend != blend { self.flush_batch(); self.batch_blend = blend; }
             self.batch_add(&self.pts.clone(), color, alpha);
             return;
+        }
+        // v2.0.5：单子路径凹多边形走耳切三角化，成功后同样并入合批（不再走模板缓冲两遍）
+        if !convex && grad.is_none() && subpaths.len() == 1 && subpaths[0].len() >= 3 {
+            if let Some(tris) = triangulate_simple(subpaths[0]) {
+                if self.batch_blend != blend { self.flush_batch(); self.batch_blend = blend; }
+                self.batch_add(&tris, color, alpha);
+                return;
+            }
         }
         self.flush_batch();
         unsafe {

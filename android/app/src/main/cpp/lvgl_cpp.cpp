@@ -50,7 +50,7 @@
 #include <utility>
 #include <vector>
 
-#define LVGL_CPP_VERSION "2.0.4"
+#define LVGL_CPP_VERSION "2.0.5"
 
 namespace lvgl {
 
@@ -151,6 +151,7 @@ struct PreparedCmd {
     float logicalW = 0.f, logicalH = 0.f;
     std::vector<float> verts;       // fill/stroke triangles (x,y)*3
     bool convex = false;            // v1.8.6：单一凸子路径，可跳过模板缓冲直绘
+    bool triangulated = false;      // v2.0.5：凹单路径已用耳切法三角化，可并入合批（省掉模板缓冲 2 遍）
     std::vector<uint8_t> lut;       // gradient 256*4 RGBA
     std::array<float, 24> texVerts{}; // 6 vertices * (x,y,u,v)
 };
@@ -210,9 +211,82 @@ static uint8_t toU8(float v) {
     return (uint8_t)(int)v;
 }
 
+// v2.0.5：简单凹多边形耳切三角化（返回同向三角形列表；自交/退化/带孔路径返回 false 由模板缓冲兜底）
+static bool triangulateSimple(const std::vector<std::pair<float, float>>& sp, std::vector<float>& out) {
+    const size_t n = sp.size();
+    if (n < 3) return false;
+    double area2 = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+        const auto& a = sp[i];
+        const auto& b = sp[(i + 1) % n];
+        area2 += (double)a.first * b.second - (double)b.first * a.second;
+    }
+    if (std::fabs(area2) < 1e-6) return false;
+    const double orient = area2 > 0.0 ? 1.0 : -1.0;
+    std::vector<int> idx(n);
+    for (size_t i = 0; i < n; ++i) idx[i] = (int)i;
+    auto cross = [&](const std::pair<float, float>& a, const std::pair<float, float>& b,
+                     const std::pair<float, float>& c) -> double {
+        return ((double)b.first - a.first) * ((double)c.second - b.second) -
+               ((double)b.second - a.second) * ((double)c.first - b.first);
+    };
+    auto inTri = [&](const std::pair<float, float>& a, const std::pair<float, float>& b,
+                     const std::pair<float, float>& c, const std::pair<float, float>& p) -> bool {
+        double d1 = (((double)b.first - a.first) * ((double)p.second - a.second) -
+                     ((double)b.second - a.second) * ((double)p.first - a.first)) * orient;
+        double d2 = (((double)c.first - b.first) * ((double)p.second - b.second) -
+                     ((double)c.second - b.second) * ((double)p.first - b.first)) * orient;
+        double d3 = (((double)a.first - c.first) * ((double)p.second - c.second) -
+                     ((double)a.second - c.second) * ((double)p.first - c.first)) * orient;
+        return d1 >= -1e-9 && d2 >= -1e-9 && d3 >= -1e-9;
+    };
+    std::vector<float> tris;
+    tris.reserve((n - 2) * 6);
+    size_t guard = 0, limit = n * n + 8;
+    while (idx.size() > 3 && guard++ < limit) {
+        bool earFound = false;
+        const size_t m = idx.size();
+        for (size_t i = 0; i < m; ++i) {
+            int ia = idx[(i + m - 1) % m], ib = idx[i], ic = idx[(i + 1) % m];
+            const auto& a = sp[ia]; const auto& b = sp[ib]; const auto& c = sp[ic];
+            if (cross(a, b, c) * orient <= 1e-7) continue;   // 凹点/共线点不是耳朵
+            bool contains = false;
+            for (size_t j = 0; j < m; ++j) {
+                int ip = idx[j];
+                if (ip == ia || ip == ib || ip == ic) continue;
+                const auto& p = sp[ip];
+                // 跳过与耳朵三点重合的重复点
+                if ((p.first == a.first && p.second == a.second) ||
+                    (p.first == b.first && p.second == b.second) ||
+                    (p.first == c.first && p.second == c.second)) continue;
+                if (inTri(a, b, c, p)) { contains = true; break; }
+            }
+            if (contains) continue;
+            tris.push_back(a.first); tris.push_back(a.second);
+            tris.push_back(b.first); tris.push_back(b.second);
+            tris.push_back(c.first); tris.push_back(c.second);
+            idx.erase(idx.begin() + (long)i);
+            earFound = true;
+            break;
+        }
+        if (!earFound) return false;   // 自交或退化：回退模板缓冲
+    }
+    if (idx.size() == 3) {
+        const auto& a = sp[idx[0]]; const auto& b = sp[idx[1]]; const auto& c = sp[idx[2]];
+        tris.push_back(a.first); tris.push_back(a.second);
+        tris.push_back(b.first); tris.push_back(b.second);
+        tris.push_back(c.first); tris.push_back(c.second);
+    }
+    if (tris.size() != (n - 2) * 6) return false;
+    out.swap(tris);
+    return true;
+}
+
 // Build triangle fan for subpaths + bbox. Returns false if no valid subpath (>=3 pts)
 static bool buildFillGeometry(const std::vector<std::vector<std::pair<float, float>>>& subs,
-                              std::vector<float>& verts, float bbox[4], bool* convexOut = nullptr) {
+                              std::vector<float>& verts, float bbox[4], bool* convexOut = nullptr,
+                              bool* triOut = nullptr) {
+    if (triOut) *triOut = false;
     bool any = false;
     float minx = 1e30f, miny = 1e30f, maxx = -1e30f, maxy = -1e30f;
     for (const auto& sp : subs) {
@@ -249,6 +323,10 @@ static bool buildFillGeometry(const std::vector<std::vector<std::pair<float, flo
             conv = !(pos && neg);
         }
         *convexOut = conv;
+        // v2.0.5：单子路径凹多边形走耳切三角化，成功时直接产出可合批的三角形，不再进模板缓冲
+        if (!conv && subs.size() == 1 && subs[0].size() >= 3) {
+            if (triangulateSimple(subs[0], verts)) { if (triOut) *triOut = true; return true; }
+        }
     }
     size_t total = 0;
     for (const auto& sp : subs) if (sp.size() >= 3) total += (sp.size() - 2) * 6;
@@ -385,7 +463,7 @@ static inline bool parseLine(const char* begin, const char* end, PreparedCmd& cm
             cmd.type = CMD_FILL;
             cmd.color[0] = r / 255.f; cmd.color[1] = g / 255.f; cmd.color[2] = b / 255.f;
             cmd.alpha = a; cmd.blend = blend;
-            if (!buildFillGeometry(subs, cmd.verts, cmd.bbox, &cmd.convex)) return false;
+            if (!buildFillGeometry(subs, cmd.verts, cmd.bbox, &cmd.convex, &cmd.triangulated)) return false;
             return true;
         }
         case 'G': {
@@ -424,7 +502,7 @@ static inline bool parseLine(const char* begin, const char* end, PreparedCmd& cm
             cmd.blend = blend; cmd.gtype = gtype;
             cmd.color[0] = 1.f; cmd.color[1] = 1.f; cmd.color[2] = 1.f;
             cmd.alpha = 1.f;
-            if (!buildFillGeometry(subs, cmd.verts, cmd.bbox, &cmd.convex)) return false;
+            if (!buildFillGeometry(subs, cmd.verts, cmd.bbox, &cmd.convex, &cmd.triangulated)) return false;
             cmd.lut.resize(256 * 4);
             for (int i = 0; i < 256; ++i) {
                 float t = (float)i / 255.f;
@@ -784,7 +862,7 @@ public:
                 }
                 case CMD_FILL: {
                     // 纯色凸路径 → 合批；凹/复合路径走模板绘制，渐变走 LUT 绘制
-                    if (cmd.alpha > 0.001f && cmd.convex && !cmd.verts.empty()) {
+                    if (cmd.alpha > 0.001f && (cmd.convex || cmd.triangulated) && !cmd.verts.empty()) {
                         float r[4];
                         if (!clipIntersectsBbox(cmd.bbox, r)) break;
                         if (batchBlend_ != cmd.blend) { flushBatch(); batchBlend_ = cmd.blend; }
