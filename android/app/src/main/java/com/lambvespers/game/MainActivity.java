@@ -115,6 +115,8 @@ public class MainActivity extends Activity {
         // v1.8.0 原生 GLES2 渲染：底层 SurfaceView 由 C++ 多线程（默认）/ Rust 自研 GLES2 管线绘制，上层 WebView 透明只叠 DOM HUD
         NativeGLView glView = new NativeGLView(this);
         glView.setLayoutParams(new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // v2.0.7：默认先隐藏，不创建 EGL Surface/GL 线程；仅当页面选择「原生 GLES」渲染路径时由 JS 调 glSetVisible(true) 启动
+        glView.setVisibility(View.INVISIBLE);
         root.addView(glView);
         LVNativeBridge.glView = glView;
 

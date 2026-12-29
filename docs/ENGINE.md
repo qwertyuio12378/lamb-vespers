@@ -19,3 +19,25 @@
 - **新增 `probe_v206_viewport.py` 7/7 PASS**：启动后 `glSetViewSize` 收到的尺寸等于 `canvas.width×canvas.height`（1182×546）；稳定后 400ms 内 `sizeCalls` 不增长（非每帧 JNI）；画质 low/high/mid 切换后原生缓冲分别 1:1 跟随 523×242 / 1536×710 / 1182×546；窗口 resize 后跟随新 canvas 尺寸；全程无 JS 报错。
 - **回归（`tests_v206`）**：`smoke_v163.py` 通过、`test_engine163.py` ALL PASS、`test_engine163_layer.py` ALL PASS、`test_engine163_regress_engine.py` ALL OK、`test_engine163_regress_subsystems.py` ALL PASS、`probe_respack1813.py` FAILS `[]`、`probe_native_gl189.py` FAILS `[]`、`probe_login189.py` 64/64、`probe_pacing188.py` FAILS `[]`、`test_perf164.py` 19/19、`test_pack163.py` 20/20、`probe_v203_pacing_gpu.py` 6/6、`probe_v206_viewport.py` 7/7。
 - **说明**：以上为离线/静态/mock 验证，未启动 Android 模拟器；真机天玑 7300 实际帧率需设备体验确认。
+
+## 32. v2.0.7：APK 默认渲染路径直通网页同款 GPU Canvas 管线（应用不再比网页卡）
+
+> 用户反馈 v2.0.6 后「还是卡」，并明确以网页版作为流畅基准（「应用里比网页还卡」）。网页版走的是 WebView/Chromium 硬件加速 Canvas2D（Skia GPU 光栅化）；APK 此前走的是另一条自研管线：JS 记录指令流 → JNI 文本提交 → C++/Rust 独立 EGL/GL 线程 → SurfaceView，再叠一层透明 WebView 合成 HUD。这条管线在部分中端机/系统 WebView 组合上存在额外合成、同步换缓冲与帧节拍开销，成为应用比网页慢的根因。v2.0.7 不再继续猜测性优化该管线，而是让 APK 默认改用与网页**完全相同**的渲染路径，从架构上消除差异；原生 GLES 渲染器保留为可选能力。
+
+### 32.1 改动清单
+1. **APK 渲染路径默认改为 WebView Canvas2D（`src/native_render.js`）**：脚本加载时先读轻量偏好键 `lamb_render_pref`（`'canvas'` 默认 / `'native'`）；仅 `'native'` 且 `LVNative.glCapable()` 为真时才接管主画布。`'canvas'` 时提前返回并调用 `glSetVisible(false)` 显式隐藏 NativeGLView，不提交任何 `glFrame`。**Rust 引擎内核 `liblvengine.so` 继续经 JNI 原生运行**（时钟/DRS/物理/碰撞/导航/输入/存档校验等均在 Rust 内核），不启用任何 JS 引擎回退。
+2. **Java 壳零开销启动（`MainActivity.java`）**：`NativeGLView` 初始设为 `View.INVISIBLE`，Canvas 模式下不会创建 EGL Surface / 启动 GL 线程；只有页面选择原生 GLES 时由 JS `glSetVisible(true)` 启动。
+3. **设置面板新增「APK 渲染路径」（`body.html` / `ui.js` / `core.js`）**：APK 中显示 `WebView Canvas（推荐）` 与 `原生 GLES` 两个选项；切换写入 `SAVE.settings.glRenderer` 与 `lamb_render_pref` 后自动重载生效；网页版隐藏该设置行。`engineInfo` 同步显示 `APK 渲染路径：WebView Canvas2D（与网页同路径）` 或 `原生 GLES（C++ 多线程 / Rust GLES）`。
+4. **版本全链路**：`engine.js` VERSION **2.0.7**、`respack.js`、`build.py`、`tools_build_respack.py`、`ui.js` 公告、`lib.rs` VERSION **2.0.7** / `version_code=20007`、`Cargo.toml`/`Cargo.lock`、`lvgl_cpp.cpp` `LVGL_CPP_VERSION 2.0.7`、`build.gradle` versionCode **46** / versionName **2.0.7**、workflow `VERSION_NAME=2.0.7 VERSION_CODE=46`、`respack/lamb-respack-v2.0.7.bin`（仅 manifest `v` 更新，同长度替换）。
+
+### 32.2 产物与校验值（v2.0.7 / versionCode 46）
+- **Rust**：`cargo test --release` **137 passed**；`rust/lvengine.wasm` 209,135 B / md5 `6fd758b877bbe829a75e47e8f3e7f228` / sha256 `96330fd169b6cfdf6316d968d7db48f01275d72426b82161fecb4696cefdd40a`；`liblvengine.so` arm64 622,688 B / armv7 445,072 B；`liblvglcpp.so` arm64 2,400,072 B / armv7 1,571,068 B。
+- **预烘焙资源包**：`respack/lamb-respack-v2.0.7.bin` **8,804,796 B** / md5 `cd37aa91c4c9a2d155c38a2c2caa7d16` / sha256 `7f55c0b22168aa108204a42a214ecec217fffccb6995305c5493220e4fe99938`；584 块。
+- **单文件 index.html**：**14,389,176 B** / md5 `3b1f250de0f68ac78bdf805f813253fd` / sha256 `69c970f7af78f72c3a312c70f2d5d3c27a40e64f92a981135316f43e46ad6faa`；仓库根、Android assets、APK 内 `assets/index.html`、交付目录副本 md5 一致。
+- **APK**：`apk/lamb-vespers-v2.0.7.apk` **14,739,356 B** / md5 `200105db77c80df8b5137131a9e2c5a2` / sha256 `10e058f994d9410ea92d5078a243b2e6a04c9dcffc8e50fa4d58f5f241fc25d1`；`aapt`：`com.lambvespers.game` versionName **2.0.7** / versionCode **46** / minSdk 24 / targetSdk 34；`apksigner` v2/v3 通过。
+
+### 32.3 验证（无 Android 模拟器、无真机；headless mock + 静态校验）
+- **新增 `probe_v207_renderpath.py` 17/17 PASS**：① APK 默认（无偏好键）：`LVNativeRender.active=false`、未加 `lv-native-gl`、`#game` 可见、零 `glFrame` / 零 `glSetViewSize`、`glSetVisible(false)` 被调用、真实 Canvas2D 绘制（`toDataURL` 1.1MB）、`LVEngine.renderer.backend='canvas2d'`、`engineInfo` 标注 `APK 渲染路径：WebView Canvas2D（与网页同路径）`；② 点击「原生 GLES」：偏好键与设置持久化为 `native` 并自动重载，`lv-native-gl` 接管、画布隐藏、`glSetVisible(true)`、原生 `glFrame` 出帧、缓冲 1:1 等于 canvas backing；③ 点回「WebView Canvas」：回到 Canvas2D、零 `glFrame`、SurfaceView 隐藏；④ 无 LVNative 的网页环境：渲染路径行隐藏、Canvas2D 正常；全程无 JS 报错。
+- **回归（`tests_v207`）**：`smoke_v163.py` 通过（40/40 自检，wasm 2.0.7）、`probe_login189.py` 64/64、`probe_respack1813.py` FAILS `[]`、`probe_v206_viewport.py` 7/7（原生命令行模式显式设 `lamb_render_pref=native` 后仍通过）、`probe_native_gl189.py` FAILS `[]`、`probe_v203_pacing_gpu.py` 6/6。
+- **说明**：以上为离线/静态/mock 验证，未启动 Android 模拟器；真机实际体验以设备为准。
+

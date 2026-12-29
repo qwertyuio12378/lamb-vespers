@@ -3,8 +3,8 @@
 复古邪典（cult）俯视角射击小游戏 —— 单文件 HTML5 游戏（自研引擎 **LVEngine** 驱动）+ 原生 Android 在线壳 APK。
 
 - 🎮 **在线试玩（GitHub Pages）**：<https://qwertyuio12378.github.io/lamb-vespers/>
-- 📱 **安卓 APK 下载**：[`apk/lamb-vespers-v2.0.6.apk`](apk/lamb-vespers-v2.0.6.apk)（约 14.0 MB，单文件内嵌完整游戏 + 584 块预烘焙纹理资源包（含 52 块静态围墙预合成底图） + Rust 内核 wasm，含 `liblvengine.so` + C++17 多线程渲染库 `liblvglcpp.so`，也可在 [Releases](../../releases) 页面下载）
-- 🔗 **APK 直链**：<https://qwertyuio12378.github.io/lamb-vespers/apk/lamb-vespers-v2.0.6.apk>
+- 📱 **安卓 APK 下载**：[`apk/lamb-vespers-v2.0.7.apk`](apk/lamb-vespers-v2.0.7.apk)（约 14.0 MB，单文件内嵌完整游戏 + 584 块预烘焙纹理资源包（含 52 块静态围墙预合成底图） + Rust 内核 wasm，含 `liblvengine.so` 原生引擎内核；默认使用与网页同路径的 WebView 硬件 Canvas2D 渲染，可在设置切换自研 C++17 多线程 / Rust GLES 原生渲染器 `liblvglcpp.so`，也可在 [Releases](../../releases) 页面下载）
+- 🔗 **APK 直链**：<https://qwertyuio12378.github.io/lamb-vespers/apk/lamb-vespers-v2.0.7.apk>
 
 ![icon](android/design/icon-512.png)
 
@@ -228,3 +228,4 @@ ANDROID_HOME=/path/to/android-sdk bash android/tools/build_apk.sh
 | **v2.0.4（APK v2.0.4 · versionCode 43）** | **原生 GL 顶点色合批（draw call 直降九成）+ 预烘焙资源包状态可见**。① C++ `lvgl_cpp.cpp` 与 Rust `glrender.rs` 双原生渲染器同时启用顶点色合批：纯色填充/描边/矩形合入同一顶点缓冲一次提交，基地空闲帧 draw call 193→21、第一幕 52→4，像素输出逐字节一致（diff=0）；② 设置面板 `engineInfo` 新增「预烘焙资源包：已就绪（内嵌 8.4 MB · 584 块 · v2.0.4）」，加载页显示解包进度与就绪结果；③ 资源包 8,804,796 B / md5 `16c9f279b3fe36a3622187c8c314a387`；index.html 14,382,393 B / md5 `17131efc89952f61d033cc8311c9a265`；APK 14,718,876 B / md5 `498b9ed7d13610e65b232f3cca5e336e`；Rust 137 passed、C++ smoke PASS、测试全过。 |
 | **v2.0.5（APK v2.0.5 · versionCode 44）** | **凹多边形耳切三角化合批**。① C++ `lvgl_cpp.cpp` 与 Rust `glrender.rs` 双原生渲染器对单子路径纯色凹多边形做 CPU 耳切三角化，成功后直接并入 v2.0.4 顶点色合批，不再走模板缓冲「清屏 + 写入 + 覆盖」两遍法；自交/退化/带孔路径自动回退模板缓冲保证正确；② 宿主机同帧对比：基地帧 draw call 21→5、综合矢量帧 93→6，像素输出与 v2.0.4 逐字节一致；③ 资源包 8,804,796 B（584 块，仅 manifest 版本 2.0.5）/ md5 `8d678138393a9d0ff680877cabac6df3`；index.html 14,382,948 B / md5 `1a2d1de44c3b8bc66bedda479912c2b1`；APK 14,739,356 B / md5 `6cabafe46eddceaa0e9709c7df8c1117`；Rust 137 passed、C++ smoke PASS、`tests_v205` 全过。 |
 | **v2.0.6（APK v2.0.6 · versionCode 45）** | **原生 EGL 缓冲与 JS 主画布 1:1 对齐（终结 APK 比网页还卡）**。① 不再按物理屏 0.8× 猜原生分辨率，改为 `NativeGLView` 直接采用 JS `canvas.width×canvas.height`（经 `glSetViewSize` 上报，仅尺寸变化才过桥）；高 DPI 机上原生光栅化像素数从网页画布的约 2~3 倍降回 1:1，填充率与清晰度同时对齐网页版；② 主路径不再叠加 `renderScale`，避免画布已含 DRS 系数时二次缩放成 0.72；③ `probe_v206_viewport` 7/7 PASS，全套 `tests_v206` 通过；index.html 14,384,571 B / md5 `076a72cf8a559274258421cd207847c9`；APK 14,739,356 B / md5 `20b72f5b72d2a15edf7658853360ae96`。 |
+| **v2.0.7（APK v2.0.7 · versionCode 46）** | **APK 默认渲染路径直通网页同款 GPU Canvas 管线（应用不再比网页卡）**。① `native_render.js` 默认 `canvas` 模式：不接管主画布、不提交原生 GL 帧、显式隐藏 `NativeGLView`，直接使用 WebView/Chromium 硬件 Canvas2D（与网页完全同一条 Skia GPU 管线）；② Rust 引擎内核 `liblvengine.so` 仍经 JNI 原生运行（时钟/DRS/物理/碰撞/导航/输入/存档），无 JS 回退；③ 设置→引擎新增「APK 渲染路径」：`WebView Canvas（推荐）` / `原生 GLES`（自研 C++17 多线程 / Rust GLES2 保留，切换自动重载），`MainActivity` 中 `NativeGLView` 初始 `INVISIBLE`，Canvas 模式不创建 EGL Surface/GL 线程；④ `probe_v207_renderpath.py` 17/17 PASS，`smoke` 40/40、登录 64/64、资源包/原生 GL 探针全过；index.html 14,389,176 B / md5 `3b1f250de0f68ac78bdf805f813253fd`；APK 14,739,356 B / md5 `200105db77c80df8b5137131a9e2c5a2`。 |
