@@ -209,6 +209,25 @@ void main(){
   gl_FragColor = vec4(c.rgb * a, a);
 }
 "#;
+const VS_BATCH: &str = r#"
+attribute vec2 aPos;
+attribute vec4 aColor;
+uniform vec2 uSize;
+varying vec4 vColor;
+void main(){
+  vColor = aColor;
+  vec2 p = aPos / uSize * 2.0 - 1.0;
+  gl_Position = vec4(p.x, -p.y, 0.0, 1.0);
+}
+"#;
+// v2.0.4：顶点色合批 —— 纯色填充/描边/矩形合并为一个顶点缓冲一次 draw call（顶点色预乘 alpha）
+const FS_BATCH: &str = r#"
+precision mediump float;
+varying vec4 vColor;
+void main(){
+  gl_FragColor = vColor;
+}
+"#;
 const VS_TEX: &str = r#"
 attribute vec2 aPos;
 attribute vec2 aUV;
@@ -292,6 +311,10 @@ struct TexProg {
     u_tex: GLint,
     u_alpha: GLint,
 }
+struct BatchProg {
+    id: GLuint,
+    u_size: GLint,
+}
 
 struct Texture {
     w: i32,
@@ -308,6 +331,9 @@ struct Gradient {
 pub struct GlRenderer {
     fill: FillProg,
     tex: TexProg,
+    batch: BatchProg,
+    batch_buf: Vec<f32>,
+    batch_blend: i32,
     textures: HashMap<u32, Texture>,
     tex_names: HashMap<u32, GLuint>,
     lut_tex: GLuint,
@@ -344,6 +370,7 @@ impl GlRenderer {
             let gl_renderer = cstr_gl(GL_RENDERER);
             let fill_id = link_program(VS_FILL, FS_FILL, &[("aPos", 0)])?;
             let tex_id = link_program(VS_TEX, FS_TEX, &[("aPos", 0), ("aUV", 1)])?;
+            let batch_id = link_program(VS_BATCH, FS_BATCH, &[("aPos", 0), ("aColor", 1)])?;
             let loc = |p: GLuint, n: &str| -> GLint {
                 let c = std::ffi::CString::new(n).unwrap();
                 glGetUniformLocation(p, c.as_ptr())
@@ -363,6 +390,10 @@ impl GlRenderer {
                 u_tex: loc(tex_id, "uTex"),
                 u_alpha: loc(tex_id, "uAlpha"),
             };
+            let batch = BatchProg {
+                id: batch_id,
+                u_size: loc(batch_id, "uSize"),
+            };
             let mut lut_tex: GLuint = 0;
             glGenTextures(1, &mut lut_tex);
             glActiveTexture(GL_TEXTURE1);
@@ -376,7 +407,9 @@ impl GlRenderer {
             glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
             glStencilMask(0xFF);
             Ok(GlRenderer {
-                fill, tex,
+                fill, tex, batch,
+                batch_buf: Vec::with_capacity(8192),
+                batch_blend: -1,
                 textures: HashMap::new(),
                 tex_names: HashMap::new(),
                 lut_tex,
@@ -410,6 +443,37 @@ impl GlRenderer {
     }
     fn use_tex(&self) {
         unsafe { glUseProgram(self.tex.id); }
+    }
+    fn use_batch(&self) {
+        unsafe { glUseProgram(self.batch.id); }
+    }
+    /// v2.0.4：把若干三角形（[x,y] 顶点序列，已按 3 个一组）追加进合批缓冲；color.rgb 与 alpha 预乘
+    fn batch_add(&mut self, verts: &[f32], color: [f32; 4], alpha: f32) {
+        let pr = color[0] * alpha; let pg = color[1] * alpha; let pb = color[2] * alpha;
+        self.batch_buf.reserve(verts.len() / 2 * 6);
+        let mut i = 0;
+        while i + 1 < verts.len() {
+            self.batch_buf.extend_from_slice(&[verts[i], verts[i + 1], pr, pg, pb, alpha]);
+            i += 2;
+        }
+    }
+    fn flush_batch(&mut self) {
+        if self.batch_buf.is_empty() { return; }
+        unsafe {
+            self.apply_clip();
+            self.set_blend(self.batch_blend);
+            self.use_batch();
+            glUniform2f(self.batch.u_size, self.logical_w, self.logical_h);
+            glEnableVertexAttribArray(0);
+            glEnableVertexAttribArray(1);
+            let stride = 24;
+            glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, stride, self.batch_buf.as_ptr() as *const c_void);
+            glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, stride, self.batch_buf.as_ptr().add(2) as *const c_void);
+            glDrawArrays(GL_TRIANGLES, 0, (self.batch_buf.len() / 6) as GLsizei);
+            self.draw_calls += 1;
+        }
+        self.batch_buf.clear();
+        self.batch_blend = -1;
     }
 
     unsafe fn set_blend(&mut self, blend: i32) {
@@ -547,6 +611,19 @@ impl GlRenderer {
             }
             convex = !(pos && neg);
         }
+        // v2.0.4：纯色凸路径直接进合批缓冲（不产生单独 draw call）
+        if convex && grad.is_none() {
+            let sp = subpaths[0];
+            self.pts.clear();
+            let p0 = sp[0];
+            for i in 1..sp.len() - 1 {
+                self.pts.extend_from_slice(&[p0[0], p0[1], sp[i][0], sp[i][1], sp[i + 1][0], sp[i + 1][1]]);
+            }
+            if self.batch_blend != blend { self.flush_batch(); self.batch_blend = blend; }
+            self.batch_add(&self.pts.clone(), color, alpha);
+            return;
+        }
+        self.flush_batch();
         unsafe {
             self.set_blend(blend);
             self.use_fill();
@@ -675,6 +752,7 @@ impl GlRenderer {
 
     pub fn draw_texture_quad(&mut self, id: u32, alpha: f32, blend: i32, filter: i32,
                              p: [[f32; 2]; 4], uv: [[f32; 2]; 4]) {
+        self.flush_batch();
         if alpha <= 0.001 { return; }
         if !self.bind_texture(id, filter) { return; }
         // 两个三角形 TL,TR,BL + TR,BR,BL；每顶点 4 float (x,y,u,v)
@@ -765,27 +843,21 @@ impl GlRenderer {
             }
         }
         if self.stroke_buf.is_empty() { return; }
-        unsafe {
-            self.set_blend(blend);
-            self.use_fill();
-            glUniform2f(self.fill.u_size, self.logical_w, self.logical_h);
-            glUniform1f(self.fill.u_grad_type, 0.0);
-            glUniform4f(self.fill.u_color, color[0], color[1], color[2], color[3]);
-            glUniform1f(self.fill.u_alpha, alpha);
-            glEnableVertexAttribArray(0);
-            glDisableVertexAttribArray(1);
-            glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 8, self.stroke_buf.as_ptr() as *const c_void);
-            glDrawArrays(GL_TRIANGLES, 0, (self.stroke_buf.len() / 2) as GLsizei);
-            self.draw_calls += 1;
-        }
+        // v2.0.4：描边三角形同样进合批缓冲
+        if self.batch_blend != blend { self.flush_batch(); self.batch_blend = blend; }
+        let buf = std::mem::take(&mut self.stroke_buf);
+        self.batch_add(&buf, color, alpha);
+        self.stroke_buf = buf;
         let _ = last_n;
     }
 
     pub fn clip_push(&mut self, r: [f32; 4]) {
+        self.flush_batch();
         self.clip_stack.push(self.clip);
         self.intersect_clip(r);
     }
     pub fn clip_pop(&mut self) {
+        self.flush_batch();
         if let Some(c) = self.clip_stack.pop() {
             self.clip = c;
             self.apply_clip();
@@ -811,6 +883,8 @@ impl GlRenderer {
             self.clip = [0.0, 0.0, self.logical_w, self.logical_h];
             self.cur_blend = -1;
         }
+        self.batch_buf.clear();
+        self.batch_blend = -1;
         let mut ops = 0u32;
         let mut lines = frame.split('\n');
         for line in lines.by_ref() {
@@ -820,6 +894,7 @@ impl GlRenderer {
             let cmd = it.next().unwrap_or("");
             match cmd {
                 "S" => {
+                    self.flush_batch();
                     let w: f32 = it.next().and_then(|s| s.parse().ok()).unwrap_or(self.logical_w);
                     let h: f32 = it.next().and_then(|s| s.parse().ok()).unwrap_or(self.logical_h);
                     if w > 0.0 && h > 0.0 {
@@ -926,6 +1001,7 @@ impl GlRenderer {
                 _ => {}
             }
         }
+        self.flush_batch();
         unsafe { glDisable(GL_SCISSOR_TEST); }
         self.frames += 1;
         self.last_ops = ops;

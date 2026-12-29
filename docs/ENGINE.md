@@ -1063,3 +1063,24 @@ APK 原生 GL 渲染路径下，**开枪后**与**刚进入游戏/切章节时**
 - 回归（`tests_v203`）：`smoke_v163.py` 40/40、`test_engine163.py` ALL PASS、`test_engine163_layer.py` ALL PASS、`test_engine163_regress_subsystems.py` ALL PASS、`test_engine163_regress_engine.py` ALL OK、`probe_native_gl189.py` FAILS `[]`、`probe_respack1813.py` FAILS `[]`、`probe_login189.py` 64/64、`probe_pacing188.py` FAILS `[]`、`test_perf164.py` 19/19、`test_pack163.py` 20/20。
 - 说明：以上为离线/静态/mock 验证；120Hz 真机上的相位抖动消除与 GPU 掉帧降档依赖系统 `Surface.setFrameRate` 与真机 GL 线程行为，需在设备上体验确认。
 
+
+## 29. v2.0.4：原生 GL 顶点色合批（draw call 直降九成）+ 预烘焙资源包状态可见
+
+> 用户最新反馈「太卡，而且好像没有下资源包」（天玑 7300 / Mali-G615 MC2 120Hz）。本轮只做性能与可观测性，不新增玩法、不降低清晰度（DRS 下限保持 0.85）。剖析确认 JS 每帧工时仅 0.9~1.4ms、指令 3~8KB，瓶颈在原生 GL 每帧大量独立 draw call：角色/枪械/敌人/拾取物等矢量部件每个圆、椭圆、线段都是单独一次 `glBufferSubData/uniform/glDrawArrays`（基地空闲帧 193 次、7 号海岸公路 52 次），移动端 GLES2 驱动 CPU 开销高，叠加上传/合成容易错过 vsync 掉到 30fps。资源包其实自 v1.8.13 起已内嵌单文件，只是设置面板未显示状态，用户看不到是否生效。
+
+### 29.1 改动清单
+1. **C++ 渲染器合批（`android/app/src/main/cpp/lvgl_cpp.cpp`）**：新增顶点色着色器 `VS_BATCH/FS_BATCH`（属性 `aPos + aColor`，顶点色预乘 alpha 直接输出 `gl_FragColor`）；`batchProg_` 程序、`batch_` 顶点缓冲、`batchBlend_`。`CMD_RECT` / 纯色凸 `CMD_FILL` / 经过 bbox 裁剪的 `CMD_STROKE` 不再单独绘制，统一 `appendBatch()` 累积，`flushBatch()` 一次 `glDrawArrays` + `drawCalls_++`；遇到纹理 `CMD_TEX`、渐变 `CMD_GRAD`、凹/复合路径、裁剪 `CMD_CLIP/CLIP_POP`、新帧 `CMD_START` 前先 flush；混合模式变化先 flush 再切换。`LVGL_CPP_VERSION = "2.0.4"`。
+2. **Rust 渲染器同步合批（`rust/lvengine/src/glrender.rs`）**：同样加入 `VS_BATCH/FS_BATCH` 与 `BatchProg`、`batch_buf/batch_blend`；`batch_add()` 把顶点（x,y,r*a,g*a,b*a,a）写入缓冲，`flush_batch()` 应用裁剪/混合后一次提交；`draw_fill_raw` 纯色凸路径直接三角化入批，`draw_stroke` 生成三角形后入批，`draw_texture_quad`、`clip_push/clip_pop`、`S` 清屏与帧末先 flush；渐变/凹路径仍走原模板缓冲路径。
+3. **资源包状态可见（`src/engine.js` / `build.py`）**：`refreshInfoDom()` 的 `engineInfo` 行末尾追加 `预烘焙资源包：已就绪（内嵌 8.4 MB · 584 块 · v2.0.4）` 或 `未就绪（加载中/已关闭/错误）`；加载页继续显示「正在解包内嵌预烘焙纹理资源包 xx%（x.x / 8.4 MB）…」与「已就绪（8.4 MB · 584 块）」。资源包仍内嵌单文件，零联网请求，APK 的 WebView `setBlockNetworkLoads(true)` 下照常生效。
+4. **版本全链路**：`engine.js` VERSION、`respack.js` VERSION/PACK_FILE、`build.py` PACK_PATH、`tools_build_respack.py`、`ui.js` 公告、`rust/lvengine/src/lib.rs` VERSION **2.0.4** / `version_code=20004`、`Cargo.toml`/`Cargo.lock`、`lvgl_cpp.cpp`、`android/app/build.gradle` versionCode **43** / versionName **2.0.4**、workflow `VERSION_NAME=2.0.4 VERSION_CODE=43`、respack `lamb-respack-v2.0.4.bin`。
+
+### 29.2 产物与校验值（v2.0.4 / versionCode 43）
+- **Rust**：`cargo test --release` **137 passed**；`rust/lvengine.wasm` 209,135 B / md5 `98f1174a5252d909498b07762f7e67ce` / sha256 `e823813bdcd4330aa73a8b5497bde1ee2ca96ec0db1f333acc8f2ba2a999c66c`；`liblvengine.so` arm64 620,360 B / armv7 443,280 B；`liblvglcpp.so` arm64 2,395,864 B / armv7 1,566,492 B。
+- **预烘焙资源包**：`respack/lamb-respack-v2.0.4.bin` **8,804,796 B** / md5 `16c9f279b3fe36a3622187c8c314a387` / sha256 `26560305536793f4490b480de7c0c0abc11cf845da6c2927f85f1f77edf7ab87`；584 块（bg 392 / static 140 / bgc 52）与 v2.0.3 相同，仅 manifest 版本号变化。
+- **单文件 index.html**：**14,382,393 B** / md5 `17131efc89952f61d033cc8311c9a265` / sha256 `2f7a1d75558a5b1687d05793a06bd0ca589930da4b38d2620bc7ce2bb9616b94`；仓库根、Android assets、APK 内 `assets/index.html`、交付目录副本 md5 完全一致。
+- **APK**：`apk/lamb-vespers-v2.0.4.apk` **14,718,876 B** / md5 `498b9ed7d13610e65b232f3cca5e336e` / sha256 `b8ecf34e5066ddd22ff42b2c466db21ba768086f0ba21a35cb9647f61c609d80`；`aapt`：`com.lambvespers.game` versionName **2.0.4** / versionCode **43** / minSdk 24 / targetSdk 34；`classes.dex` 含 `glSetFrameRate`；`apksigner` v2/v3 通过。
+
+### 29.3 验证（无 Android 模拟器、无真机；宿主机 EGL + headless + mock）
+- **C++ 合批像素等价**：宿主机 `lvgl_host_v204` smoke PASS、hole PASS；真实导出基地帧（1182×546，202 ops）drawCalls **193 → 21**，第一幕帧（60 ops）**52 → 4**；与 v2.0.3 旧版渲染输出逐字节 `cmp` 一致（base / ch1 / 合成复杂帧三组像素 diff = 0）。
+- **回归（`tests_v204`）**：`smoke_v163.py` 40/40、`test_engine163.py` ALL PASS、`test_engine163_layer.py` ALL PASS、`test_engine163_regress_engine.py` ALL OK、`test_engine163_regress_subsystems.py` ALL PASS、`probe_respack1813.py` FAILS `[]`、`probe_native_gl189.py` FAILS `[]`、`probe_login189.py` 64/64、`probe_pacing188.py` FAILS `[]`、`test_perf164.py` 19/19、`test_pack163.py` 20/20、`probe_v203_pacing_gpu.py` 6/6。
+- **说明**：以上为离线/静态/mock 验证，未启动 Android 模拟器；真机天玑 7300 的实际帧率需设备体验确认。

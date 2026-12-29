@@ -50,7 +50,7 @@
 #include <utility>
 #include <vector>
 
-#define LVGL_CPP_VERSION "2.0.3"
+#define LVGL_CPP_VERSION "2.0.4"
 
 namespace lvgl {
 
@@ -94,6 +94,23 @@ static const char* FS_FILL =
     "  }\n"
     "  float a = c.a * uAlpha;\n"
     "  gl_FragColor = vec4(c.rgb * a, a);\n"
+    "}\n";
+static const char* VS_BATCH =
+    "attribute vec2 aPos;\n"
+    "attribute vec4 aColor;\n"
+    "uniform vec2 uSize;\n"
+    "varying vec4 vColor;\n"
+    "void main(){\n"
+    "  vColor = aColor;\n"
+    "  vec2 p = aPos / uSize * 2.0 - 1.0;\n"
+    "  gl_Position = vec4(p.x, -p.y, 0.0, 1.0);\n"
+    "}\n";
+// v2.0.4：顶点色合批 —— 纯色填充/描边/矩形全部合并进一个 VBO 一次 draw call（顶点色已预乘 alpha）
+static const char* FS_BATCH =
+    "precision mediump float;\n"
+    "varying vec4 vColor;\n"
+    "void main(){\n"
+    "  gl_FragColor = vColor;\n"
     "}\n";
 static const char* VS_TEX =
     "attribute vec2 aPos;\n"
@@ -739,11 +756,13 @@ public:
         curBlend_ = -1;
         curProg_ = 0;
         scissorOn_ = false;
+        batch_.clear(); batchBlend_ = -1;
         beginFrameVbo();
 
         for (const auto& cmd : frame.cmds) {
             switch (cmd.type) {
                 case CMD_START:
+                    flushBatch();
                     logicalW_ = cmd.logicalW; logicalH_ = cmd.logicalH;
                     clip_ = {0.f, 0.f, logicalW_, logicalH_};
                     glDisable(GL_SCISSOR_TEST); scissorOn_ = false;
@@ -751,27 +770,58 @@ public:
                     glClearColor(4.f / 255.f, 6.f / 255.f, 5.f / 255.f, 1.f);
                     glClear(GL_COLOR_BUFFER_BIT);
                     break;
-                case CMD_RECT:
-                    drawRect(cmd);
+                case CMD_RECT: {
+                    if (cmd.alpha <= 0.001f) break;
+                    float r[4];
+                    if (!clipIntersectsBbox(cmd.bbox, r)) break;
+                    if (batchBlend_ != cmd.blend) { flushBatch(); batchBlend_ = cmd.blend; }
+                    float v[12] = {
+                        r[0], r[1], r[2], r[1], r[0], r[3],
+                        r[2], r[1], r[2], r[3], r[0], r[3]
+                    };
+                    appendBatch(v, 12, cmd.color, cmd.alpha);
                     break;
-                case CMD_FILL:
+                }
+                case CMD_FILL: {
+                    // 纯色凸路径 → 合批；凹/复合路径走模板绘制，渐变走 LUT 绘制
+                    if (cmd.alpha > 0.001f && cmd.convex && !cmd.verts.empty()) {
+                        float r[4];
+                        if (!clipIntersectsBbox(cmd.bbox, r)) break;
+                        if (batchBlend_ != cmd.blend) { flushBatch(); batchBlend_ = cmd.blend; }
+                        appendBatch(cmd.verts.data(), cmd.verts.size(), cmd.color, cmd.alpha);
+                    } else {
+                        flushBatch();
+                        drawFill(cmd);
+                    }
+                    break;
+                }
                 case CMD_GRAD:
+                    flushBatch();
                     drawFill(cmd);
                     break;
-                case CMD_STROKE:
-                    drawStroke(cmd);
+                case CMD_STROKE: {
+                    if (cmd.alpha <= 0.001f || cmd.verts.empty()) break;
+                    if (cmd.bbox[2] < clip_[0] || cmd.bbox[0] > clip_[2] ||
+                        cmd.bbox[3] < clip_[1] || cmd.bbox[1] > clip_[3]) break;
+                    if (batchBlend_ != cmd.blend) { flushBatch(); batchBlend_ = cmd.blend; }
+                    appendBatch(cmd.verts.data(), cmd.verts.size(), cmd.color, cmd.alpha);
                     break;
+                }
                 case CMD_TEX:
+                    flushBatch();
                     drawTex(cmd);
                     break;
                 case CMD_CLIP:
+                    flushBatch();
                     clipPush(cmd.clip);
                     break;
                 case CMD_CLIP_POP:
+                    flushBatch();
                     clipPop();
                     break;
             }
         }
+        flushBatch();
         glDisable(GL_SCISSOR_TEST); scissorOn_ = false;
         auto t1 = std::chrono::steady_clock::now();
         lastRenderMs_ = std::chrono::duration<float, std::milli>(t1 - t0).count();
@@ -794,7 +844,9 @@ private:
         GLuint id = 0;
         GLint uSize = -1, uColor = -1, uAlpha = -1, uGradType = -1, uGradP = -1, uLut = -1, uTex = -1;
     };
-    Prog fillProg_, texProg_;
+    Prog fillProg_, texProg_, batchProg_;
+    std::vector<float> batch_;
+    int batchBlend_ = -1;
     bool scissorOn_ = false, attrib1On_ = false;
     GLuint lutTex_ = 0, vbo_ = 0, dynVbo_ = 0;
     size_t vboCap_ = 0, vboUsed_ = 0;
@@ -862,8 +914,10 @@ private:
     bool buildPrograms(std::string& err) {
         const char* fillAttrs[] = {"aPos"};
         const char* texAttrs[] = {"aPos", "aUV"};
+        const char* batchAttrs[] = {"aPos", "aColor"};
         if (!linkProgram(VS_FILL, FS_FILL, fillAttrs, 1, fillProg_, err)) return false;
         if (!linkProgram(VS_TEX, FS_TEX, texAttrs, 2, texProg_, err)) return false;
+        if (!linkProgram(VS_BATCH, FS_BATCH, batchAttrs, 2, batchProg_, err)) return false;
         return true;
     }
 
@@ -974,6 +1028,33 @@ private:
             glUniform4f(fillProg_.uColor, cmd.color[0], cmd.color[1], cmd.color[2], 1.f);
             glUniform1f(fillProg_.uAlpha, cmd.alpha);
         }
+    }
+
+    // v2.0.4：合批追加顶点（每顶点 x,y,r,g,b,a，已预乘 alpha）；用于纯色 fill/stroke/rect，把每帧上百次 draw call 合并成个位数
+    void appendBatch(const float* verts, size_t nfloats, const float color[3], float alpha) {
+        float pr = color[0] * alpha, pg = color[1] * alpha, pb = color[2] * alpha;
+        size_t n = nfloats >> 1;
+        batch_.reserve(batch_.size() + n * 6);
+        for (size_t i = 0; i < n; ++i) {
+            batch_.push_back(verts[i * 2]);
+            batch_.push_back(verts[i * 2 + 1]);
+            batch_.push_back(pr); batch_.push_back(pg); batch_.push_back(pb); batch_.push_back(alpha);
+        }
+    }
+    void flushBatch() {
+        if (batch_.empty()) return;
+        applyClip();
+        setBlend(batchBlend_);
+        useProg(batchProg_);
+        glUniform2f(batchProg_.uSize, logicalW_, logicalH_);
+        attribsTex();                                   // 启用 attr0(pos)+attr1(color)
+        VboView v = pushVbo(batch_.data(), batch_.size());
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 24, (const void*)(uintptr_t)v.offset);
+        glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 24, (const void*)(uintptr_t)(v.offset + 8));
+        glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(batch_.size() / 6));
+        drawCalls_++;
+        batch_.clear();
+        batchBlend_ = -1;
     }
 
     // solid rect fast path (R) — no stencil, direct cover quad
