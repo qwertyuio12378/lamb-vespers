@@ -1107,6 +1107,14 @@ public final class LVNativeBridge {
         } catch (Throwable t) { return 0; }
     }
 
+    /** v2.0.6：JS 主画布 backing 尺寸（canvas.width/height）同步给 NativeGLView，原生 EGL 缓冲与其 1:1 对齐 */
+    @JavascriptInterface
+    public void glSetViewSize(final int w, final int h) {
+        final NativeGLView v = glView;
+        if (v == null) return;
+        try { v.setViewSize(w, h); } catch (Throwable ignored) { }
+    }
+
     /** v2.0.1：动态分辨率联动 —— DRS 缩放同步给 NativeGLView 的原生 EGL 缓冲（0.8~1.0，非原生路径无副作用） */
     @JavascriptInterface
     public void glSetSurfaceScale(final float scale) {

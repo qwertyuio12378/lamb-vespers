@@ -3,8 +3,8 @@
 复古邪典（cult）俯视角射击小游戏 —— 单文件 HTML5 游戏（自研引擎 **LVEngine** 驱动）+ 原生 Android 在线壳 APK。
 
 - 🎮 **在线试玩（GitHub Pages）**：<https://qwertyuio12378.github.io/lamb-vespers/>
-- 📱 **安卓 APK 下载**：[`apk/lamb-vespers-v2.0.5.apk`](apk/lamb-vespers-v2.0.5.apk)（约 14.0 MB，单文件内嵌完整游戏 + 584 块预烘焙纹理资源包（含 52 块静态围墙预合成底图） + Rust 内核 wasm，含 `liblvengine.so` + C++17 多线程渲染库 `liblvglcpp.so`，也可在 [Releases](../../releases) 页面下载）
-- 🔗 **APK 直链**：<https://qwertyuio12378.github.io/lamb-vespers/apk/lamb-vespers-v2.0.5.apk>
+- 📱 **安卓 APK 下载**：[`apk/lamb-vespers-v2.0.6.apk`](apk/lamb-vespers-v2.0.6.apk)（约 14.0 MB，单文件内嵌完整游戏 + 584 块预烘焙纹理资源包（含 52 块静态围墙预合成底图） + Rust 内核 wasm，含 `liblvengine.so` + C++17 多线程渲染库 `liblvglcpp.so`，也可在 [Releases](../../releases) 页面下载）
+- 🔗 **APK 直链**：<https://qwertyuio12378.github.io/lamb-vespers/apk/lamb-vespers-v2.0.6.apk>
 
 ![icon](android/design/icon-512.png)
 
@@ -227,3 +227,4 @@ ANDROID_HOME=/path/to/android-sdk bash android/tools/build_apk.sh
 | **v2.0.3（APK v2.0.3 · versionCode 42）** | **高刷屏帧率联动 + 原生 GL 掉帧反馈 DRS + 纹理上传节流 + 静默更新上限修复**。① `Surface.setFrameRate` 与帧率上限联动（60/90/120 映射，surface 创建/变更与窗口重获焦点时应用）；② JS 每 30 帧读原生 `glStats`，掉帧率 EMA 连续两窗 ≥0.22 给 present 工时加 20ms 惩罚，驱动 Rust DRS 真降档到 0.85 并联动原生缓冲倍率；③ C++/Rust GL 线程每拍最多上传 1 张 648² 纹理；④ 原生模式下冻结启动页颗粒/扫描 CSS 动画；⑤ `MAX_HTML_BYTES` 4MB→32MB，修复后台静默更新被拒。保留 DRS 下限 0.85、不降清晰度、不新增玩法。资源包 8,804,796 B / md5 `a7f39755386503fa15bd72a008fa30e3`；index.html 14,381,392 B / md5 `8b4b19a724ec10be7417ed95f2fe7459`；APK 14,714,780 B / md5 `8f1825c190cf1237e007af5bfe2ecddf`；Rust 137 passed、C++ smoke PASS、冒烟 40/40、引擎/子系统/图层/内核回归全过、资源包/原生 GL mock/登录 64/64/perf 19/19/打包 20/20、新探针 6/6 全过。 |
 | **v2.0.4（APK v2.0.4 · versionCode 43）** | **原生 GL 顶点色合批（draw call 直降九成）+ 预烘焙资源包状态可见**。① C++ `lvgl_cpp.cpp` 与 Rust `glrender.rs` 双原生渲染器同时启用顶点色合批：纯色填充/描边/矩形合入同一顶点缓冲一次提交，基地空闲帧 draw call 193→21、第一幕 52→4，像素输出逐字节一致（diff=0）；② 设置面板 `engineInfo` 新增「预烘焙资源包：已就绪（内嵌 8.4 MB · 584 块 · v2.0.4）」，加载页显示解包进度与就绪结果；③ 资源包 8,804,796 B / md5 `16c9f279b3fe36a3622187c8c314a387`；index.html 14,382,393 B / md5 `17131efc89952f61d033cc8311c9a265`；APK 14,718,876 B / md5 `498b9ed7d13610e65b232f3cca5e336e`；Rust 137 passed、C++ smoke PASS、测试全过。 |
 | **v2.0.5（APK v2.0.5 · versionCode 44）** | **凹多边形耳切三角化合批**。① C++ `lvgl_cpp.cpp` 与 Rust `glrender.rs` 双原生渲染器对单子路径纯色凹多边形做 CPU 耳切三角化，成功后直接并入 v2.0.4 顶点色合批，不再走模板缓冲「清屏 + 写入 + 覆盖」两遍法；自交/退化/带孔路径自动回退模板缓冲保证正确；② 宿主机同帧对比：基地帧 draw call 21→5、综合矢量帧 93→6，像素输出与 v2.0.4 逐字节一致；③ 资源包 8,804,796 B（584 块，仅 manifest 版本 2.0.5）/ md5 `8d678138393a9d0ff680877cabac6df3`；index.html 14,382,948 B / md5 `1a2d1de44c3b8bc66bedda479912c2b1`；APK 14,739,356 B / md5 `6cabafe46eddceaa0e9709c7df8c1117`；Rust 137 passed、C++ smoke PASS、`tests_v205` 全过。 |
+| **v2.0.6（APK v2.0.6 · versionCode 45）** | **原生 EGL 缓冲与 JS 主画布 1:1 对齐（终结 APK 比网页还卡）**。① 不再按物理屏 0.8× 猜原生分辨率，改为 `NativeGLView` 直接采用 JS `canvas.width×canvas.height`（经 `glSetViewSize` 上报，仅尺寸变化才过桥）；高 DPI 机上原生光栅化像素数从网页画布的约 2~3 倍降回 1:1，填充率与清晰度同时对齐网页版；② 主路径不再叠加 `renderScale`，避免画布已含 DRS 系数时二次缩放成 0.72；③ `probe_v206_viewport` 7/7 PASS，全套 `tests_v206` 通过；index.html 14,384,571 B / md5 `076a72cf8a559274258421cd207847c9`；APK 14,739,356 B / md5 `20b72f5b72d2a15edf7658853360ae96`。 |

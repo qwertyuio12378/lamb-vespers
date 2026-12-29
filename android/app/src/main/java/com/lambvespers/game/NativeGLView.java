@@ -20,6 +20,9 @@ public class NativeGLView extends SurfaceView implements SurfaceHolder.Callback 
     private static final String TAG = "LVNativeGL";
     private volatile boolean destroyed = false;
     private int fixedW = 0, fixedH = 0;
+    // v2.0.6：JS 主画布 backing 像素尺寸（canvas.width/height）。原生 EGL 缓冲直接与它 1:1 对齐，
+    // 不再按物理屏 0.8× 猜分辨率（高 DPI 机上原生像素数可达网页画布的 2~3 倍，白烧 Mali 填充率又糊）。
+    private volatile int viewW = 0, viewH = 0;
     // v2.0.1：动态分辨率联动 —— JS 侧 Rust DRS 降档时同步下调原生 EGL 缓冲倍率（默认 1.0，最低 0.8），
     // 让 DRS 真正降低原生 GL 填充率（原来 DRS 只缩 JS 画布，原生 1920 缓冲不变，中端 GPU 降档无效）。
     private volatile float renderScale = 1f;
@@ -63,21 +66,44 @@ public class NativeGLView extends SurfaceView implements SurfaceHolder.Callback 
         } catch (Throwable ignored) { }
     }
 
-    /** v1.8.10：原生 EGL Surface 缓冲由 0.5× 物理像素提到 0.8×（1600 宽屏 800→1280，上限 1920），
-     *  不再被 SurfaceFlinger 2× 放糊；与 JS 触屏 1.4× 基准 / DRS 0.85 下限配套，兼顾清晰度与填充率。 */
+    /** v2.0.6：与 JS 主画布 1:1 对齐（canvas.width×canvas.height），渲染像素数与网页版完全一致。
+     *  注意：JS canvas.backing 已包含画质档 / 场景缩放 / Rust DRS 系数（view.dpr = base × quality × scenes.scale），
+     *  因此此时绝不能再叠加 renderScale（否则 DRS 0.85 被平方成 0.72，既比网页糊又白降清晰度）；
+     *  仅当 JS 画布尺寸尚未上报时才退回旧物理屏 0.8× 估算，并在该回退路径应用 renderScale。 */
     private void applyFixedSize(SurfaceHolder holder) {
         int vw = getWidth(), vh = getHeight();
+        if (vw < 16 || vh < 16) { vw = viewW; vh = viewH; }
         if (vw < 16 || vh < 16) return;
-        int baseW = Math.max(640, Math.min(1920, Math.round(vw * 0.8f)));
-        if (baseW > vw) baseW = vw;
-        float rs = renderScale;
-        if (rs < 0.8f) rs = 0.8f; else if (rs > 1f) rs = 1f;
-        int bw = Math.max(480, Math.round(baseW * rs));
-        if (bw > vw) bw = vw;
-        int bh = Math.max(1, Math.round(bw * (float) vh / vw));
+        int bw, bh;
+        if (viewW >= 16 && viewH >= 16) {
+            bw = viewW; bh = viewH;
+            if (bw > vw) { bw = vw; bh = Math.max(1, Math.round(bh * (float) vw / viewW)); }
+            if (bh > vh) { bh = vh; bw = Math.max(1, Math.round(bw * (float) vh / viewH)); }
+        } else {
+            float rs = renderScale;
+            if (rs < 0.8f) rs = 0.8f; else if (rs > 1f) rs = 1f;
+            int baseW = Math.max(640, Math.min(1920, Math.round(vw * 0.8f)));
+            if (baseW > vw) baseW = vw;
+            bw = Math.max(320, Math.round(baseW * rs));
+            if (bw > vw) bw = vw;
+            bh = Math.max(1, Math.round(bw * (float) vh / vw));
+        }
         if (bw == fixedW && bh == fixedH) return;
         fixedW = bw; fixedH = bh;
         try { holder.setFixedSize(bw, bh); } catch (Throwable ignored) { }
+    }
+
+    /** v2.0.6：JS 上报主画布 backing 尺寸（resizeView / 质量切换 / DRS 重设画布时同步），原生缓冲随之 1:1 对齐。 */
+    public void setViewSize(int w, int h) {
+        if (w < 16 || h < 16) return;
+        if (w == viewW && h == viewH) return;
+        viewW = w; viewH = h;
+        post(new Runnable() {
+            @Override
+            public void run() {
+                try { applyFixedSize(getHolder()); } catch (Throwable ignored) { }
+            }
+        });
     }
 
     /** v2.0.1：JS 动态分辨率 DRS 降档时同步下调原生缓冲分辨率（主线程更新，变化 ≥2% 才重建缓冲） */
