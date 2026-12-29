@@ -50,7 +50,7 @@
 #include <utility>
 #include <vector>
 
-#define LVGL_CPP_VERSION "2.0.2"
+#define LVGL_CPP_VERSION "2.0.3"
 
 namespace lvgl {
 
@@ -1366,7 +1366,12 @@ static void glThreadLoop(std::shared_ptr<Session> s) {
             std::unique_lock<std::mutex> lk(s->mtx);
             s->cv.wait(lk, [&]() { return s->stop || !s->uploads.empty() || s->hasReady; });
             if (s->stop) break;
-            ups.swap(s->uploads);
+            // v2.0.3：每拍最多消费 1 个纹理上传（原实现一次把队列里所有 648² 纹理全传完，预取/冷启动时
+            // 一帧里连续上传多张 1.6MB 纹理会把 GL 线程预算打爆 → 掉帧/卡顿）。其余留到后续拍，画面最多晚 1~2 帧。
+            if (!s->uploads.empty()) {
+                ups.push_back(std::move(s->uploads.front()));
+                s->uploads.erase(s->uploads.begin());
+            }
             if (s->hasReady) {
                 frame = std::move(s->readyFrame);
                 s->hasReady = false;
@@ -1547,7 +1552,7 @@ static std::string statsJson() {
         "\"drawCalls\":%u,\"ops\":%u,\"frameBytes\":%zu,\"gl\":\"%s\",\"error\":\"%s\",\"backend\":\"lvgl-cpp\","
         "\"threads\":%d,\"workers\":%d,\"version\":\"" LVGL_CPP_VERSION "\"}",
         s->ready ? "true" : "false", s->gen,
-        (unsigned long long)s->rendered, (unsigned long long)s->dropped,
+        (unsigned long long)s->rendered, (unsigned long long)(s->droppedRaw + s->droppedReady),
         s->lastMs, s->parseMs, s->prepMs,
         s->drawCalls, s->ops, s->frameBytes,
         jsonEscape(s->glDesc).c_str(), jsonEscape(s->error).c_str(),

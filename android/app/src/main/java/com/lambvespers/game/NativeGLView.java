@@ -2,7 +2,9 @@ package com.lambvespers.game;
 
 import android.content.Context;
 import android.graphics.PixelFormat;
+import android.os.Build;
 import android.util.Log;
+import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 
@@ -21,6 +23,10 @@ public class NativeGLView extends SurfaceView implements SurfaceHolder.Callback 
     // v2.0.1：动态分辨率联动 —— JS 侧 Rust DRS 降档时同步下调原生 EGL 缓冲倍率（默认 1.0，最低 0.8），
     // 让 DRS 真正降低原生 GL 填充率（原来 DRS 只缩 JS 画布，原生 1920 缓冲不变，中端 GPU 降档无效）。
     private volatile float renderScale = 1f;
+    // v2.0.3：帧率上限 → 面板刷新率联动（默认 60fps 对应 60Hz 面板）。高刷屏（120/144Hz）上 60fps 隔帧提交
+    // 与 SurfaceView 的 60fps 展示节拍存在半拍相位抖动（一帧 8.3ms / 一帧 25ms 交替），肉眼就是「卡/抖」。
+    // 通过 Surface.setFrameRate(FIXED_SOURCE) 请求面板切到与帧率上限整除的刷新率，WebView rAF 同步整拍，消除抖动。
+    private volatile int frameRateCap = 60;
 
     public NativeGLView(Context context) {
         super(context);
@@ -33,6 +39,28 @@ public class NativeGLView extends SurfaceView implements SurfaceHolder.Callback 
         // v1.8.0：默认可见，让 SurfaceView 在 Activity 启动时即创建 Surface（否则 INVISIBLE 永远收不到 surfaceCreated，
         // 原生 GL 线程无法启动，45 帧后只能落到 Canvas2D）。2D 回退时由 JS glSetVisible(false) 隐藏。
         setVisibility(VISIBLE);
+    }
+
+    /** v2.0.3：按 JS 帧率上限请求面板刷新率（API 30+；低版本或设备不支持时静默忽略，不影响渲染） */
+    public void applyFrameRate(int capFps) {
+        frameRateCap = capFps;
+        if (Build.VERSION.SDK_INT < 30) return;
+        Surface sf = null;
+        try { sf = getHolder().getSurface(); } catch (Throwable ignored) { }
+        if (sf == null || !sf.isValid()) return;
+        float target;
+        if (capFps <= 0) target = 0f;            // 不限：交还系统默认刷新率
+        else if (capFps <= 30) target = 60f;     // 30fps 整除 60Hz
+        else if (capFps <= 45) target = 90f;     // 45fps 整除 90Hz
+        else if (capFps <= 60) target = 60f;     // 60fps → 60Hz（消除高刷屏隔帧相位抖动）
+        else target = 120f;
+        try {
+            if (Build.VERSION.SDK_INT >= 31) {
+                sf.setFrameRate(target, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE, Surface.CHANGE_FRAME_RATE_ALWAYS);
+            } else {
+                sf.setFrameRate(target, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+            }
+        } catch (Throwable ignored) { }
     }
 
     /** v1.8.10：原生 EGL Surface 缓冲由 0.5× 物理像素提到 0.8×（1600 宽屏 800→1280，上限 1920），
@@ -71,6 +99,7 @@ public class NativeGLView extends SurfaceView implements SurfaceHolder.Callback 
         destroyed = false;
         try {
             applyFixedSize(holder);
+            applyFrameRate(LVNativeBridge.getGlFpsCap());
             boolean ok = LVNativeBridge.onGlSurfaceCreated(holder.getSurface(), Math.max(1, getWidth()), Math.max(1, getHeight()));
             setVisibility(ok ? VISIBLE : INVISIBLE);
             Log.i(TAG, "surfaceCreated " + getWidth() + "x" + getHeight() + " ok=" + ok);
@@ -85,6 +114,7 @@ public class NativeGLView extends SurfaceView implements SurfaceHolder.Callback 
         if (destroyed) return;
         try {
             applyFixedSize(holder);
+            applyFrameRate(LVNativeBridge.getGlFpsCap());
             LVNativeBridge.onGlSurfaceResize(Math.max(1, width), Math.max(1, height));
         } catch (Throwable t) {
             Log.e(TAG, "surfaceChanged failed", t);

@@ -61,7 +61,7 @@ public class MainActivity extends Activity {
     /** 两次后台检查的最小间隔（6 小时），避免每次启动都耗流量 */
     private static final long CHECK_INTERVAL_MS = 6L * 60 * 60 * 1000;
     private static final long MIN_HTML_BYTES = 200000;          // 完整页面约 1.6 MB，低于此视为截断
-    private static final int MAX_HTML_BYTES = 4 * 1024 * 1024;  // 防御性上限
+    private static final int MAX_HTML_BYTES = 32 * 1024 * 1024;  // v2.0.3：页面已 14MB+，旧 4MB 上限会让后台静默更新永远被拒；放到 32MB
     private static final String PREFS = "lv_shell";
     private static final int BG_COLOR = 0xFF040605;
 
@@ -349,7 +349,10 @@ public class MainActivity extends Activity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) enterImmersive();
+        if (hasFocus) {
+            enterImmersive();
+            LVNativeBridge.reapplyGlFrameRate();
+        }
     }
 
     // ---------------------------------------------------------------- 生命周期

@@ -1038,3 +1038,28 @@ APK 原生 GL 渲染路径下，**开枪后**与**刚进入游戏/切章节时**
   - `probe_respack1813.py`（v2.0.2 包）：PASS — 584 块 / 8,804,796 B / embedded；`hasComp(0)`；可见 6 块中 4 块 `bgc` + 2 块普通 bg；`static.set===false`、`tileBakes===0`、648² WebP 直传；`?pack=off` 回退正常。
   - `probe_native_gl189.py` FAILS `[]`；`probe_login189.py` 64 passed 0 failed；`test_perf164.py` 19 passed 0 failed；`test_pack163.py` 重跑 **20 passed 0 failed**（base_idle 2.0 / base_move 2.1 / ch1_idle 3.0 / ch1_move 4.1 calls/frame；首跑 ch1_idle 偶发 3.5+ 为帧计数抖动，重跑通过）。
 - **说明**：以上均为离线/静态/mock 验证，未启动 Android 模拟器；天玑 7300 真机实际帧率需在设备上体验确认。剩余每帧开销已接近下限：1.0× 不透明底图直绘 + 0.09~0.14× 动态混合 + 0.037× 加色光晕 + WebView HUD 合成。
+
+## 28. v2.0.3：高刷屏帧率联动 + 原生 GL 掉帧反馈 DRS + 纹理上传节流 + 静默更新上限修复
+
+> 用户继续反馈「太卡」。v2.0.3 继续只做性能与稳定性，不新增玩法、不降清晰度（DRS 下限 0.85 保持）。排查定位到 120Hz 手机（天玑 7300 / Mali-G615 MC2）上即使 JS 端跑满 60fps，独立 GL 线程与 WebView rAF 的半拍相位差仍会让帧显示时长在 8ms / 25ms 间抖动，肉眼即「卡/抖」；同时原生 GL 掉帧时 JS 侧 rAF 仍准时，Rust DRS 吃不到真实 GPU 压力，无法降档；GL 线程一次传完整条上传队列（每张 648² 约 1.6MB）会打爆一帧预算；另有 APK 后台静默更新因 `MAX_HTML_BYTES=4MB` 小于 14MB 页面被拒绝的 bug。
+
+### 28.1 改动清单
+1. **屏幕刷新率与帧率上限联动**（`NativeGLView.java` / `LVNativeBridge.java` / `MainActivity.java`）：`NativeGLView.applyFrameRate(capFps)` 在 API 30+ 调 `Surface.setFrameRate(FIXED_SOURCE)`（API 31+ 加 `CHANGE_FRAME_RATE_ALWAYS`），映射 0→0、≤30→60、≤45→90、≤60→60、>60→120；`surfaceCreated/surfaceChanged` 以及窗口重新获得焦点时应用。`LVNativeBridge` 新增 `glFpsCap`（默认 60）、`@JavascriptInterface glSetFrameRate(int)`、`getGlFpsCap()`、`reapplyGlFrameRate()`。
+2. **JS 侧同步帧率上限**（`native_render.js` / `engine.js` / `core.js`）：`LVNativeRender.syncFrameRate()` 读取 `SETTINGS.fps` 并调 `LVNative.glSetFrameRate`（单独 try，避免 core.js 加载时 `SETTINGS` TDZ 导致同步被吞），在 `createCtx` 与 `loop.start()` 各调一次；`core.js` 的 `setFpsCap` 同步调用。
+3. **GPU 掉帧反馈 DRS**（`native_render.js`）：每 30 帧读一次原生 `glStats`，用 `dropped/(rendered+dropped)` 的 EMA 判断隐性掉帧，连续两窗 ≥0.22 则给下一窗 present 工时叠加 20ms 惩罚 `gpuPenaltyMs`（持续 34 帧），让 Rust DRS 的 work 判据真正触发降档并联动原生缓冲倍率；`gpu` 统计写入 `statsJson`，切换代际时重置。
+4. **GL 纹理上传节流**（`lvgl_cpp.cpp` / `glrender.rs`）：GL 线程每拍最多消费 1 个 `TexUpload`（原来把队列里所有 1.6MB 纹理一次传完），预取/切区时不再打爆帧预算；C++ `glStats` 的 `dropped` 改为 `droppedRaw+droppedReady` 实时值。
+5. **启动页动画冻结**（`style.css`）：原生 GL 模式（`html.lv-native-gl`）下关闭 `#bootScreen::after` 与 `.boot-scan::after` 的颗粒/扫描 CSS 动画，避免加载/启动期全屏重绘与原生 GL 抢合成。
+6. **后台静默更新上限修复**（`MainActivity.java`）：`MAX_HTML_BYTES` 4MB → 32MB（当前单文件约 14MB）。
+7. **版本全链路**：engine.js / respack.js / build.py / tools_build_respack.py / Cargo.toml / Cargo.lock / lib.rs (`version_code=20003`) / `lvgl_cpp.cpp` / `build.gradle`（versionCode **42**、versionName 2.0.3）/ workflow / `ui.js` 公告 / `PACK_FILE=lamb-respack-v2.0.3.bin`。资源包由 v2.0.2 包同长度替换 manifest 版本号生成，584 块 payload 与图片位置不变。
+
+### 28.2 产物与校验值（v2.0.3 / versionCode 42）
+- **Rust 内核**：`cargo test --release` **137 passed**；`rust/lvengine.wasm` 209,135 B / sha256 `2f2689c9a47999649b7290d951d53ae726fed220a7e5d81424a2ee962dd5d8da`；`liblvengine.so` arm64 618,904 B / armv7 442,360 B；`liblvglcpp.so` arm64 2,394,168 B / armv7 1,564,648 B；宿主机 C++ smoke PASS。
+- **预烘焙资源包**：`respack/lamb-respack-v2.0.3.bin` **8,804,796 B** / md5 `a7f39755386503fa15bd72a008fa30e3` / sha256 `4e1871de038b15287acfef32ba61912d3e4ad10e4c0f7f87ede0730f5b28df3a`；584 块与 v2.0.2 一致。
+- **单文件 index.html**：**14,381,392 B** / md5 `8b4b19a724ec10be7417ed95f2fe7459` / sha256 `0bb8f50a1d757940979084d565b54e78de8a9a4af3faa73f51ce6886ca5e4f42`；仓库根、assets、APK 内与交付目录副本 md5 完全一致。
+- **APK**：`apk/lamb-vespers-v2.0.3.apk` **14,714,780 B** / md5 `8f1825c190cf1237e007af5bfe2ecddf` / sha256 `ff5e3db374f6120764b49d6f328b5c6c9a8d8763d8d1afcd7a9a422884f04f64`；`aapt`：`com.lambvespers.game` versionName **2.0.3** / versionCode **42** / minSdk 24 / targetSdk 34；`classes.dex` 含 `glSetFrameRate`；`apksigner` v2/v3 通过。
+
+### 28.3 验证（无 Android 模拟器、无真机；headless + mock 原生 GL / 静态校验）
+- 新增 `probe_v203_pacing_gpu.py` **6/6 PASS**：启动同步 60fps 到壳；120/30/60 切换同步；启动页动画 `none`；注入掉帧后 `gpu` penalties ≥1；Rust DRS 真降到 `scale=0.85`（`__lvNativeScale` = 0.85）；全程无 JS 报错。
+- 回归（`tests_v203`）：`smoke_v163.py` 40/40、`test_engine163.py` ALL PASS、`test_engine163_layer.py` ALL PASS、`test_engine163_regress_subsystems.py` ALL PASS、`test_engine163_regress_engine.py` ALL OK、`probe_native_gl189.py` FAILS `[]`、`probe_respack1813.py` FAILS `[]`、`probe_login189.py` 64/64、`probe_pacing188.py` FAILS `[]`、`test_perf164.py` 19/19、`test_pack163.py` 20/20。
+- 说明：以上为离线/静态/mock 验证；120Hz 真机上的相位抖动消除与 GPU 掉帧降档依赖系统 `Surface.setFrameRate` 与真机 GL 线程行为，需在设备上体验确认。
+

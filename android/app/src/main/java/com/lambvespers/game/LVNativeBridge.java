@@ -56,6 +56,7 @@ public final class LVNativeBridge {
     private static Surface glSurface;
     private static int glW = 1, glH = 1;
     private static String glPreferred = "auto";
+    private static volatile int glFpsCap = 60;   // v2.0.3：JS 帧率上限（0/30/45/60/120），联动面板刷新率
     private static String glActive = "";
     private static int glEpoch = 0;       // v1.8.5：每次停止/切换后端自增，后台纹理任务发现过期直接丢弃
 
@@ -1115,6 +1116,36 @@ public final class LVNativeBridge {
     }
 
     /** 底层原生 SurfaceView 显隐（2D 回退时隐藏，原生渲染时显示；显隐会触发 Surface 生命周期从而停/启 GL 线程） */
+    /** v2.0.3：帧率上限 → 面板刷新率联动（60fps 时请求 60Hz，消除高刷屏隔帧相位抖动） */
+    @JavascriptInterface
+    public synchronized void glSetFrameRate(int capFps) {
+        if (capFps < 0) capFps = 0;
+        if (capFps > 240) capFps = 240;
+        glFpsCap = capFps;
+        final NativeGLView v = glView;
+        if (v == null) return;
+        final int cap = capFps;
+        v.post(new Runnable() {
+            @Override public void run() {
+                try { v.applyFrameRate(cap); } catch (Throwable ignored) { }
+            }
+        });
+    }
+
+    public static int getGlFpsCap() { return glFpsCap; }
+
+    /** 窗口重新获得焦点时重发一次刷新率请求（部分系统在切回前台后会恢复默认刷新率） */
+    public static void reapplyGlFrameRate() {
+        final NativeGLView v = glView;
+        if (v == null) return;
+        final int cap = glFpsCap;
+        v.post(new Runnable() {
+            @Override public void run() {
+                try { v.applyFrameRate(cap); } catch (Throwable ignored) { }
+            }
+        });
+    }
+
     @JavascriptInterface
     public void glSetVisible(final boolean visible) {
         final NativeGLView v = glView;

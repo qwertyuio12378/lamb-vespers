@@ -1183,18 +1183,19 @@ fn gl_thread(shared: Arc<(Mutex<Queue>, Condvar)>) {
     };
     let _ = my_gen;
     loop {
-        let (uploads, frame_opt) = {
+        // v2.0.3：每拍最多消费 1 个纹理上传（原实现一次上传队列里全部纹理，多张 1.6MB 纹理会把单帧预算打爆）；
+        // 其余留在队列里后续拍继续，画面最多晚 1~2 帧。
+        let (upload, frame_opt) = {
             let mut q = lock.lock().unwrap();
             while q.uploads.is_empty() && q.frame.is_none() && !q.stop {
                 q = cv.wait(q).unwrap();
             }
             if q.stop { break; }
-            let ups = std::mem::take(&mut q.uploads);
+            let up = if q.uploads.is_empty() { None } else { Some(q.uploads.remove(0)) };
             let fr = q.frame.take();
-            if fr.is_some() && q.rendered > 0 && false { /* reserved */ }
-            (ups, fr)
+            (up, fr)
         };
-        for u in uploads {
+        if let Some(u) = upload {
             if u.release { renderer.release_texture(u.id); }
             else { renderer.upload_texture(u.id, u.w, u.h, &u.pixels); }
         }
