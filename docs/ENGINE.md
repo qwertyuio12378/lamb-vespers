@@ -97,3 +97,28 @@
 - **回归（`tests_v209`）**：`smoke_v163.py` 40/40、`test_engine163.py` ALL PASS、`test_engine163_layer.py` ALL PASS（两次重跑通过；用例内关闭 DRS 避免合法整张重烘干扰断言）、`test_perf164.py` 19/19、`probe_v208_hotpath.py` 18/18、`probe_login189.py` 64/64、`probe_respack1813.py` FAILS `[]`、`probe_v206_viewport.py` 7/7、`probe_v207_renderpath.py` 17/17、`probe_native_gl189.py` FAILS `[]`、`probe_pacing188.py` FAILS `[]`、`probe_v203_pacing_gpu.py` 6/6、`test_engine163_regress_engine.py` ALL OK、`test_engine163_regress_subsystems.py` ALL PASS；启动页确认 `LVEngine.version=2.0.9`、资源包 ready/embedded/584 块/2.0.9、wasm native 2.0.9、bootOk。`test_pack163.py` 因缺旧夹具 `/tmp/index_v208_api.html` 未纳入（与 v2.0.8 相同）。
 - **性能对照**：v2.0.8 与 v2.0.9 基地行走 `shiftMs` 均约 14ms（3 次平移合计，阈值 <16ms），`copy` 修复未引入性能回退；DRS 触发/锁定/显隐规则仍通过。
 - **说明**：以上为离线/静态/headless 验证，未启动 Android 模拟器；真机实际体验以设备为准。
+
+## 35. v2.0.10：南岸自然岸线重构 · 船尾迹 / 永久轮胎印 / 岸路贯通
+
+> 针对用户确认的 5 项南岸问题：岸边水域空气墙、岸线不规则、船行尾迹、车行永久轮胎印（明确“第 4 不要淡出”）、道路断头/错位/宽窄不一。
+
+### 35.1 改动清单
+1. **水域判定作用域 bug 修复（`src/world.js`）**：`rimWaterAt` / `rimWalkWaterPush` / `rimVehicleWaterPush` 内部误用了外层 HOMESTEAD 地图的 `const WORLD = { w:4080, h:1960 }`，而外环合图实际尺寸是 `HUB.WORLD { w:14080, h:10240 }`。这使 `x>4010` 的外环水域判定恒假、外海岸步行/车辆限位整段跳过，表现为岸边有看不见的“空气墙”/船卡住不进湖。三处改用 `HUB.WORLD` 后：`waterAt(6190,5820/5600/6100)` 全部正确，湖岸步行停在 `y=lagoonY-shelf`（约 -67px 浅滩），车辆被推回 `lagoonY+10`，外海岸步行限位 `coastY+outerShelf`、车辆 `coastY-8` 生效。
+2. **自然不规则岸线与草/沙丘裁水（`src/world.js`）**：南海带岸线以多段缓弯与浅滩沙洲重绘（`lagoonY` 抽样 5608.6~5751.3，起伏 >140px）；`openShorePass` 草循环增加 `rimWaterAt` 与航道（`wy > ly && wy < rimCoastY` 且在航道 x 区间 ±18）跳过，航道水面不再长草；沙丘脊线从整条折线改为沿脊 26px 采样，遇水面/航道 `ce±26`/岸线 `ly+24`/`coast-24` 断成 `dryRuns` 分段绘制，消除横跨航道的假路条带。
+3. **船行世界坐标 V 形尾迹（`src/combat.js` / `src/render.js`）**：`updateBoat` 在 `spd>38` 时每移动 ≥16px 写入一个世界坐标尾迹点（含左右偏移、半宽 `hw`、速度缩放 `sc`），最多 72 点，3.2s 无新点清空；`drawBoatWakes` 画左右两条随年龄张开的 V 形轨线（`spread=(hw||24)*0.34 + age*(52+36k)`）、中轴浅色翻浪带与气泡链，并用 `boatWaterAt` 对每个点裁水（船驶出水面尾迹不过岸）。尾迹自然消散约 3 秒。
+4. **车辆永久轮胎印（`src/combat.js` / `src/render.js`）**：不再写入会被 56 块淘汰/淡出的 `decalChunks`，改为独立矢量层 `G.tireSegs`：`updateCar` 在 `movingT` 每移动 ≥18px 记录两条后轮线段（后轴 `c.x-fx*42`，轮距 ±20；长跳变 >140px 不连线；上限 20000 段），带 `strong/lw/grv`；正常 `0.62/8.0/0.38`，漂移 `0.78/9.4/0.50`；绘制为 `rgba(14,13,12,α)` 双线 + 中心排水槽 `rgba(78,70,58,grv)`。`render.js` 新增 `drawTireTracks(g,vis)`，按 4 个 bucket 批量描线并按可见区裁剪，在 `paintDecals` 后、`drawPools` 前绘制（仅 `mode==='game' && G.tireSegs.length && !G.interior`）。**不随时间淡出**，仅重开/切图 `resetDecals()` 清空。
+5. **岸路/木栈道/汇入口贯通与旧道具清理（`src/world.js`）**：南海带岸路 `lagoonY+104`、木栈道 `lagoonY+32`（宽 50）、社区汇入口与圆盘端头统一衔接；旧 `RIM17` 数据与新岸线冲突项整体迁移到岸路以南干沙区：kiosk `(5150,3120)→(5120,3340)`、删两条旧 land-pier、`rim_chao` `(5420,3200)→(5400,3415)`（世界 8000,6015）、搁浅船 `(2300,3320)→(3100,3460)` / `(5600,3280)→(5600,3460)`、废车/木桩/桶/木箱/拾取物（`shells 7300,3120→7300,3420`）与敌人 `bloater 8350,3430→9050,3500`、`rusher 9400,3280→9400,3370`、`grazer 10400,3260→10400,3360` 等全部避开新建筑/岸路/水面。
+6. **版本全链路 2.0.10**：`engine.js` VERSION、`respack.js` VERSION/PACK_FILE、`ui.js` 公告新增 v2.0.10、`build.py` PACK_PATH、`tools_build_respack.py` VERSION/OUT、`rust/lvengine/src/lib.rs` VERSION 2.0.10 / `version_code=20010` / 单测、`Cargo.toml`/`Cargo.lock`、`lvgl_cpp.cpp` `LVGL_CPP_VERSION 2.0.10`、`build.gradle` versionCode **49** / versionName 2.0.10、workflow `VERSION_NAME=2.0.10 VERSION_CODE=49`。
+7. **资源包按 v2.0.10 重烘（不能复用 v2.0.9）**：因 `rimPaintTile`/岸线/道路/道具/草/沙丘绘制已变，用 `tools_build_respack.py`（Playwright 调 `window.__lvPackBakeTile`，MAPS `(1,4080,1960),(4,2560,1760),(7,14080,10240)` + 基地静态 LV0..3 合成 `bgc`）全量重烘，仍为 584 块（bg 392 / static 140 / bgc 52）。
+
+### 35.2 产物与校验值（v2.0.10 / versionCode 49）
+- **Rust**：`cargo test --release` **137 passed**；`rust/lvengine.wasm` 209,135 B / md5 `8efe89e345272958fe92ac83706563d7` / sha256 `df985dce5122d79388a2d128f82c7262e0a3379a27b643cd0d6ee81f2e5aa122`；`liblvengine.so` arm64 622,704 B（sha256 `e7e400ac...`）/ armv7 445,056 B（sha256 `32756109...`）；`liblvglcpp.so` arm64 2,400,072 B / armv7 1,571,068 B。
+- **预烘焙资源包**：`respack/lamb-respack-v2.0.10.bin` **8,969,272 B** / md5 `dfb3f722eae5f03322a924cf7379ca4d` / sha256 `cbc9cd0ebbedbc2667c6e94afc900e33194d12a8e01631d563271efa97036e3a`；584 块，comp `[0,1,2,3]`，按 v2.0.10 世界全量重烘。
+- **单文件 index.html**：**14,640,252 B** / md5 `5475e2a19a24581a3d43f83f4bce1e65` / sha256 `1ab91be0c33243bc59fa1a179a0538fda163fa021ba2fe2b2e9845f42ead56c1`；仓库根、Android assets、APK 内 `assets/index.html`、交付目录副本 md5 一致。
+- **APK**：`apk/lamb-vespers-v2.0.10.apk` **14,919,580 B** / md5 `da17a826155c1858e593602094dbdb28` / sha256 `e8e4af622d8020ee0fd4d6b4cd2babcbc0da922fc53f43de561f1d7f134f1b97`；`aapt`：`com.lambvespers.game` versionName **2.0.10** / versionCode **49** / minSdk 24 / targetSdk 34；`apksigner` v2/v3 通过。
+
+### 35.3 验证（无 Android 模拟器、无真机；headless/静态校验）
+- **新增 `tests_v210/probe_v210.py` 16/16 PASS**：① 内嵌资源包 v2.0.10 `ready/embedded/count=584/bytes=8969272`，启动无 pageerror；② 南岸全部矩形/圆形道具 `wet=0`、压岸路 `road=0`，潮生 NPC (8000,6015) 不落水且离岸路中心 211px；③ 岸线起伏 5608.6~5751.3，浅滩 `lagoonY-10` 不被推回、陆地 `lagoonY+50` 不动、深水推回 `round(lagoonY-shelf)=5643`；④ 步行入湖停在 `y=5642.68 = lagoonY-shelf`；⑤ 船从 (6190,6955) 向北 3.5s 穿弯道进湖 `y=5708, spd=380, wake=61, water=true`；⑥ 沿岸 x=2600..11500（跳过航道口）22 点 `exitBoat()` 全部成功且落脚安全；⑦ 车在岸路行驶写入 `tireSegs=102`，停稳后等待 4.5s 仍 102 段（不淡出）；⑧ 车向湖开被挡在 `lagoonY+9` 外 `inWater=false`；⑨ 全程无 pageerror / console.error。
+- **`tests_v210/probe_v210_static_shift.py` 10/10 PASS**（继承 v2.0.9 静态结构层 `copy` 修复回归）：透明底最小复现唯一结果、真实基地随机 150 步对拍 0 错位、行走后与全新烘焙 0 差异。
+- **视觉复核（Playwright 截图）**：资源包开启（embedded）与 `?pack=off` 两条路径分别截图旧 kiosk / 旧 pier / 旧 wreck 8200 等点，确认小卖亭/潮生/搁浅船均位于岸路以南干沙、旧栈桥已消失且新瓦片与运行时一致；航道口、沙丘脊线遇水断开、草不长在水面、船行 V 形尾迹与永久轮胎印均已出图核对。
+- **说明**：headless 无头 Chromium + 静态检查验证，未启动 Android 模拟器；真机实际体验以设备为准。

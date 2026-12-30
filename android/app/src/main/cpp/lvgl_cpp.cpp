@@ -50,7 +50,7 @@
 #include <utility>
 #include <vector>
 
-#define LVGL_CPP_VERSION "2.0.9"
+#define LVGL_CPP_VERSION "2.0.10"
 
 namespace lvgl {
 
