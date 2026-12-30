@@ -122,3 +122,36 @@
 - **`tests_v210/probe_v210_static_shift.py` 10/10 PASS**（继承 v2.0.9 静态结构层 `copy` 修复回归）：透明底最小复现唯一结果、真实基地随机 150 步对拍 0 错位、行走后与全新烘焙 0 差异。
 - **视觉复核（Playwright 截图）**：资源包开启（embedded）与 `?pack=off` 两条路径分别截图旧 kiosk / 旧 pier / 旧 wreck 8200 等点，确认小卖亭/潮生/搁浅船均位于岸路以南干沙、旧栈桥已消失且新瓦片与运行时一致；航道口、沙丘脊线遇水断开、草不长在水面、船行 V 形尾迹与永久轮胎印均已出图核对。
 - **说明**：headless 无头 Chromium + 静态检查验证，未启动 Android 模拟器；真机实际体验以设备为准。
+
+## 36. v2.0.11：全路网“空气墙”清零（望潮大桥桥下穿行缺口 · 落日镇巷口 · 压路道具）
+
+> 用户反馈「出不去道路，有空气墙」→「是所有路都有空气墙」。本轮把外环路网逐条做步行/车辆中心线精确扫描，把压在路上的建筑、道具、护栏、桥头吸附与过短支路全部处理干净，不新增玩法、不降清晰度。
+
+### 36.1 根因（全路网扫描定位）
+1. **望潮大桥护栏横挡海岸路**：`TIDE_RECTS` 两条 26px 宽桥栏沿桥长直通，正好切断海岸路（y≈5757→5713 穿桥段）；同时桥头 `tideCarClamp()` 对桥面走廊 150px 内车辆吸附到桥沿、`tideClamp()` 对 49px 内行人吸附——车在岸路 (4410,5760) 被瞬间右推 142px，即使护栏开缺口也靠近不了。
+2. **桥面穿越带与碰撞不同源**：只开护栏缺口没有路面过渡，视觉上仍像撞墙。
+3. **落日镇连接段压在建筑/道具上**：北连接段穿过餐车 `diner` 与棚屋 `shed`，南连接段穿过广告牌 `billboard` 与 `shed`，南街被木箱木桶挡住；东西街东端伸到 x14080 顶进世界墙 x14060，车辆没有掉头缓冲。
+4. **其余道路阻挡**：松涛林场 x1120 穿过棚屋、木箱、木桶；北岭主路压 `rock`；西侧风车岭乡道贴基地西外墙（x2040，车转弯刮墙）、支线穿 `mill` 与 `cart`；东丘巡林道被草捆、松树压住；采石场支路与 6 条海岸支路终点直顶建筑/沉船（车头碰撞圆 46+29px 过不去）。
+
+### 36.2 改动清单（`src/world.js`，16 处、+92 行）
+1. **桥栏缺口 + 桥面穿行带**：新增 `tideCrossGap(side)`，取 `rimLagoonY(side?4947:4513)+104` 为心、净宽 92px 切开两段石护栏；`paintTideBridgeDeck` 在护栏绘制后按岸线曲线铺半宽 46→9 的多层沙路带、±13 车辙、±27 虚线边线、x4496/4964 钢压条与 4 根 26×12 黄黑警示柱，视觉与碰撞同源。
+2. **桥头吸附修复**：`tideClamp(ent,r)` 与 `tideCarClamp(x,y)` 在海岸路穿越带（y 5550..5980、x 4350..5120）直接返回 `false / null`，不再把桥外岸路上的人车吸到桥面走廊；桥面/岛面约束其余范围不变。
+3. **落日镇道路与巷口**：东西街东端 14080→14030→13955（离世界墙留车头余量）；南北连接段改走建筑间真实巷子：北 `x=12780 / 13590`（y 3280→3778），南 `x=12820 / 13765`（y 4102→4490）；`OPEN_JUNCTIONS` 四个 patchOnly 点同步，`openTownDecor` 人行道断口按南北街分开。
+4. **建筑/道具挪位**：`diner`→10300、`garage`→10600、`shed`→11060；`billboard`→(10280,1546)；木箱/木桶/松树、RIM14 棚屋与岩石、RIM15 木车、OPEN_EXTRA 棚屋/木箱/木桶/风车/草捆等挪到路边安全区；`wreckboat`（世界 11300,5950）→(11680,5940) 移出 spur11200。
+5. **支路/乡道让出车身余量**：采石场支线终点 y760→840；西侧乡道绕基地西墙西移（[1995,2980]→[1993,2980]、[2010,3400]→[1982,3380]），短支线起点西移到 x1960；海岸短支路 1560→y5890、5350→6000、10420→5925、12680→6120，crate 11200 支路旁木箱 (11160,6040)→(11300,6030)。
+6. **版本全链路 2.0.11**：`engine.js` VERSION、`respack.js` VERSION/PACK_FILE、`ui.js` 公告新增 v2.0.11、`build.py` PACK_PATH、`tools_build_respack.py` VERSION/OUT、`rust/lvengine/src/lib.rs` VERSION 2.0.11 / `version_code=20011` / 单测、`Cargo.toml` / `Cargo.lock`、`lvgl_cpp.cpp` `LVGL_CPP_VERSION 2.0.11`、`build.gradle` versionCode **50** / versionName 2.0.11、workflow `VERSION_NAME=2.0.11 VERSION_CODE=50`。
+7. **资源包按 v2.0.11 全量重烘**：桥面穿越带、落日镇巷口、挪位后的建筑/道具与支路均改变外环底图，用 `tools_build_respack.py` 重烘 584 块（bg 392 / static 140 / bgc 52）；不能复用 v2.0.10。
+
+### 36.3 产物与校验值（v2.0.11 / versionCode 50）
+- **Rust**：`cargo test --release` **137 passed**；`rust/lvengine.wasm` 209,135 B / md5 `66884ebd315857028ec259f5539a2046` / sha256 `077ec11dc136af238e5dfd2d849c2f3ada2501bdad2ab26510a4634b0905ed17`；`liblvengine.so` arm64 622,688 B / armv7 445,056 B；`liblvglcpp.so` arm64 2,400,072 B / armv7 1,571,068 B。
+- **预烘焙资源包**：`respack/lamb-respack-v2.0.11.bin` **8,975,731 B** / md5 `b58b2b43b5fe224d690f00f4a0b5232d` / sha256 `d7da6f3f0ca4d8548c5a812db4c0a6f902a3f3aa9c31be1501b20635cc5515fe`；584 块，comp `[0,1,2,3]`。
+- **单文件 index.html**：**14,652,699 B** / md5 `9462f9e1710503153a31480b2754432a` / sha256 `adff573aefbdd2ee136764283e0c7d497eb7baf70221ad154f50c571f0b66a07`；仓库根、Android assets、APK 内 `assets/index.html`、交付目录副本 md5 一致。
+- **APK**：`apk/lamb-vespers-v2.0.11.apk` **14,919,580 B** / md5 `6ac747b0203d036149602a7d96ad73e9` / sha256 `65aa93898568b40837eeba4c607412c9ea8e1a3ca7ad204c948ea09042a37d`；`aapt2`：`com.lambvespers.game` versionName **2.0.11** / versionCode **50** / minSdk 24 / targetSdk 34；`apksigner` v2/v3 通过。
+
+### 36.4 验证（无 Android 模拟器、无真机；headless/静态校验）
+- **新增 `tests_v211/probe_v211_roads.py` 9/9 PASS**：① 正式单文件启动 `LVEngine.version=2.0.11`、内嵌资源包 `version=2.0.11 / embedded / 584 块 / 8,975,731 B`；② `tideCarClamp` 在穿越带 6 点全部返回 `null`；③ 全路网步行中心线（16 条主路 + 2 段海岸路 + 8 条海岸支路 = 26 条线 / 9,243 采样）**0 阻挡**；④ 全路网车辆中心线（4,221 采样）**0 阻挡**；⑤ 真实 `updateCar` 驾驶连续穿越桥下缺口：西→东（4250→5867，182 步，maxStep 9.3，minSpd 270）与东→西（5200→4271，108 步，maxStep 9.3，minSpd 270）均通过；⑥ 全程无 pageerror。
+- **回归 `tests_v211/probe_v210.py` 16/16 PASS**（内嵌资源包 v2.0.11、南岸道具 0 压水 0 压路、浅滩涉水/深水限位、船穿航道留尾迹、沿岸 22 点可下船、轮胎印 4.5s 不淡出、车不入水）。
+- **回归 `tests_v211/probe_v210_static_shift.py` 10/10 PASS**（静态结构层 `copy` 平移无残影）。
+- **核心冒烟 `smoke_v163.py`**：`selftest total=40 ok=40 overall=True`，wasm 内核 `v2.0.11`，第一幕 ~59.8fps，无 JS 报错。旧版登录探针 60/64，4 项失败均为断言写死旧版本号 1.8.9.10809 / v1.8.9 的文案，非功能回归。
+- **视觉复核**：截取望潮大桥桥中穿越带、落日镇 x12780 / x12820 巷口、南岸航道口等现场，沙路带/车辙/黄黑警示柱、巷口路缘与斑马线、航道浮标均正常显示。
+- **说明**：以上为 headless Chromium + 静态检查验证，未启动 Android 模拟器；真机实际体验以设备为准。
