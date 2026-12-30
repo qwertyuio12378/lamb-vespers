@@ -68,3 +68,32 @@
 - **新增 `probe_v208_hotpath.py` 18/18 PASS**：① 模拟 APK JNI 环境（`LV_QUERY_HOT_LOCAL=true`）警觉羊群下 150 帧 / 2.55s（58.9fps）`LVEngine.query.clear` 跨桥调用 **0**；随机 400 条线段本地查询与 Rust 精确查询一致率 ≥99%；`flowDir` 同子格 100 次查询只过桥 1 次、不同子格 1 次、`computeFlow` 后正确失效重建；② `window.LVNative` 存在但无 `queryClear` 的降级环境不误关 Rust 查询；③ APK 环境脚本解析期带 `html.native-app`，`.rec-dot` `animationName=none`、`backdrop-filter=none`；网页端无该标记、动画保持 `blink`、保持 wasm 精确查询；全程无 JS 报错。
 - **回归（`tests_v208`）**：`smoke_v163.py` 40/40、`test_engine163.py` ALL PASS、`test_engine163_layer.py` ALL PASS、`test_perf164.py` 19/19、`probe_login189.py` 64/64、`probe_v207_renderpath.py` 17/17、`probe_respack1813.py` FAILS `[]`、`probe_native_gl189.py` FAILS `[]`、`probe_v203_pacing_gpu.py` 6/6、`probe_v206_viewport.py` 7/7、`probe_pacing188.py` FAILS `[]`、`test_engine163_regress_engine.py` ALL OK、`test_engine163_regress_subsystems.py` ALL PASS。
 - **说明**：以上为离线/静态/headless 验证，未启动 Android 模拟器；真机实际帧率以设备体验为准。
+
+
+## 34. v2.0.9：基地/港区静态结构层增量平移残影修复（建筑「乱飞」根因清零）
+
+> 用户反馈 v2.0.8 运行中「有时候建筑飞来飞去，直接错乱了」。本轮定位到 Canvas 渲染路径里静态结构层的**同画布透明自拷贝**缺陷并直接修复；不新增玩法、不换渲染路径、不降清晰度、不增显存。
+
+### 34.1 根因
+- `LVEngine.layer.drawWorld`（`src/engine.js`）为基地/港区缓存一张**透明底**静态结构层（围墙、门槛、楼梯等；背景另有不透明双缓冲 `hubBgCache`，工作正常）。
+- 镜头移动且仍落在缓存边距内时走增量平移：`ctx.drawImage(cv, -kx, -ky)` 同画布自拷贝，再清空并重烘新露出的边带。
+- 旧实现用默认 `globalCompositeOperation='source-over'` 做自拷贝：**透明源像素不会覆盖目标旧像素**，本应随平移移走的墙身从透明区域原样透出，新位置又画一份；往返走动多次后多个错位残影叠加，表现为围墙/门楼/楼梯「飞来飞去、画面错乱」。
+- 仅当镜头越过缓存边距触发增量平移时才出现、且仅影响该透明底静态层，所以是「有时候」；原生 GL 路径走 `drawTiles`/复合底图，不走此分支。v2.0.7 起 APK 默认走 WebView Canvas2D，因此 APK 同样受影响。
+
+### 34.2 改动清单
+1. **`src/engine.js` 增量平移自拷贝改 `copy` 合成**：`ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'copy'; ctx.drawImage(cv, -kx, -ky); ctx.globalCompositeOperation = 'source-over';`。按 Canvas 规范，`copy` 以整张源快照替换目标（透明处也清除）；随后的边带清空/重烘逻辑保持不变，缓存、显存占用、绘制路径与清晰度均不变。
+2. **版本全链路提升到 2.0.9**：`engine.js` VERSION、`respack.js` VERSION/PACK_FILE、`build.py` PACK_PATH、`tools_build_respack.py`、`ui.js` 公告（新增 v2.0.9 修复公告）；`rust/lvengine/src/lib.rs` VERSION 2.0.9 / `version_code=20009` / 单测；`Cargo.toml`、`Cargo.lock`；`lvgl_cpp.cpp` `LVGL_CPP_VERSION 2.0.9`；`android/app/build.gradle` versionName 2.0.9 / versionCode **48**；`.github/workflows/build-apk.yml` `VERSION_NAME=2.0.9 VERSION_CODE=48`；`respack/lamb-respack-v2.0.9.bin`（仅 manifest `v` 同长度替换为 2.0.9，payload 与 v2.0.8 逐字节相同）。
+3. **回归探针**：新增 `tests_v209/probe_v209_static_shift.py`；`tests_v209` 其余用例由 `tests_v208` 全量复制并升级版本断言。
+
+### 34.3 产物与校验值（v2.0.9 / versionCode 48）
+- **Rust**：`cargo test --release` **137 passed**；`rust/lvengine.wasm` 209,135 B / md5 `35a96659976a328ac6b7e92ab19c091a` / sha256 `728be2ff81105bc5b84f80186ec6192b3249288b0cb287ef52eac560d6337ae7`；`liblvengine.so` arm64 622,704 B（sha256 `b86367c3...`）/ armv7 445,072 B（sha256 `0d597724...`）；`liblvglcpp.so` arm64 2,400,072 B / armv7 1,571,068 B。
+- **预烘焙资源包**：`respack/lamb-respack-v2.0.9.bin` **8,804,796 B** / md5 `9aa2e41b3aa7a4b5737872bef9581134` / sha256 `37d9487ac27bb88792de46239bf554b7bc8544ea8dc32ece1614e85d389e552f`；584 块，comp `[0,1,2,3]`，payload 与 v2.0.8 逐字节相同。
+- **单文件 index.html**：**14,395,406 B** / md5 `656097c80999a0b63bd0274731be587e` / sha256 `fc4f4193276e1dce3ed74a41b71e2690ea681e6f2ca7d2f3fb67584a77d427c9`；仓库根、Android assets、APK 内 `assets/index.html`、交付目录副本 md5 一致。
+- **APK**：`apk/lamb-vespers-v2.0.9.apk` **14,739,356 B** / md5 `6dd918e7fbcdc79a9bcd1e9c9d0046a7` / sha256 `424d39316e59e9c497fe7d038a44d833c204356b8ccaa90eee5fbbdb70b6791c`；`aapt`：`com.lambvespers.game` versionName **2.0.9** / versionCode **48** / minSdk 24 / targetSdk 34；`apksigner` v2/v3 通过；APK 内 `assets/index.html` md5 与单文件一致。
+
+### 34.4 验证（无 Android 模拟器、无真机；headless/静态校验）
+- **新增 `probe_v209_static_shift.py` 10/10 PASS**：① 透明底最小复现（同画布自拷贝）改 `copy` 后只剩唯一 400px 方块，两次往返平移无残影；② 真实基地静态层随机 150 步相机/缩放/平移对拍全新烘焙 **0 错位、maxPct=0.00%**，增量平移路径真实触发；③ 真实基地行走后缓存与全新烘焙逐像素 0 差异；④ 全流程无 JS 报错。
+- **修复前对拍**：同套相机/缩放压力测试中，修正参考坐标后增量平移帧与全新烘焙差异 4.85%~8.05%（150 步内 7 个错位平移帧）；修复后同测试 0 错位。
+- **回归（`tests_v209`）**：`smoke_v163.py` 40/40、`test_engine163.py` ALL PASS、`test_engine163_layer.py` ALL PASS（两次重跑通过；用例内关闭 DRS 避免合法整张重烘干扰断言）、`test_perf164.py` 19/19、`probe_v208_hotpath.py` 18/18、`probe_login189.py` 64/64、`probe_respack1813.py` FAILS `[]`、`probe_v206_viewport.py` 7/7、`probe_v207_renderpath.py` 17/17、`probe_native_gl189.py` FAILS `[]`、`probe_pacing188.py` FAILS `[]`、`probe_v203_pacing_gpu.py` 6/6、`test_engine163_regress_engine.py` ALL OK、`test_engine163_regress_subsystems.py` ALL PASS；启动页确认 `LVEngine.version=2.0.9`、资源包 ready/embedded/584 块/2.0.9、wasm native 2.0.9、bootOk。`test_pack163.py` 因缺旧夹具 `/tmp/index_v208_api.html` 未纳入（与 v2.0.8 相同）。
+- **性能对照**：v2.0.8 与 v2.0.9 基地行走 `shiftMs` 均约 14ms（3 次平移合计，阈值 <16ms），`copy` 修复未引入性能回退；DRS 触发/锁定/显隐规则仍通过。
+- **说明**：以上为离线/静态/headless 验证，未启动 Android 模拟器；真机实际体验以设备为准。
