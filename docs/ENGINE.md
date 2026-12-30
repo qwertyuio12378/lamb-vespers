@@ -41,3 +41,30 @@
 - **回归（`tests_v207`）**：`smoke_v163.py` 通过（40/40 自检，wasm 2.0.7）、`probe_login189.py` 64/64、`probe_respack1813.py` FAILS `[]`、`probe_v206_viewport.py` 7/7（原生命令行模式显式设 `lamb_render_pref=native` 后仍通过）、`probe_native_gl189.py` FAILS `[]`、`probe_v203_pacing_gpu.py` 6/6。
 - **说明**：以上为离线/静态/mock 验证，未启动 Android 模拟器；真机实际体验以设备为准。
 
+## 33. v2.0.8：APK 真卡顿根因修复 —— JNI 跨桥风暴清零（APK 流畅度追平网页）
+
+> v2.0.7 把 APK 默认渲染路径换成与网页相同的 WebView Canvas2D 后仍「没有用」。本轮不再猜测渲染层，直接对 APK 特有的 JNI 路径做逐函数计量：**渲染不是瓶颈，真正拖垮 APK 的是玩法热路径上的逐条 JNI 跨桥**。
+
+### 33.1 根因（可复现的调用计数）
+- APK 端 `window.LVNative` 存在 → `LVEngine` 走 `jni` 内核；Web 端走内嵌 `lvengine.wasm`（本地函数调用，无跨桥）。
+- `combat.js` 警觉羊群逻辑每帧大量调用 `pathClear()` / `hasLOS()`：`updateMind` 每只羊 1 次 `hasLOS`，`updateSpitter` / `snapAim` 每帧 `hasLOS`，`mindSteer` 每只羊 1 次 `pathClear`（丢失视野时最多再 7 次方向试探），`chaseDir` 每只 1 次。
+- 浏览器 headless 实测（第一幕 54 只羊全部警觉）：**3.0 秒 3,033 帧里 `LVEngine.query.clear` 被调用 57,547 次（约 320 次/帧，峰值 364 次/帧）**；APK 端每一次都是一次 `@JavascriptInterface` 同步跨桥（6 个 double 入参），单帧数百次跨桥直接把帧率压到 20 以下——这就是「移动时不到 20 帧」「走到门口很卡」「换渲染路径也没用」的共同原因。
+- 同类剩余热点：`flowDir()` → `LVEngine.nav.dir()`（Rust navDir）每只羊每帧 1 次跨桥（警觉 43 只羊时约 27 次/帧）；APK 端 WebView 透明背景（Chromium 走带 alpha 离屏层 + SurfaceFlinger 混合）与 v2.0.7 丢失的 APK 常驻 HUD 动画冻结也额外消耗合成帧预算。
+
+### 33.2 改动清单
+1. **APK 静态几何 LOS/通道查询本地化（`src/core.js`）**：新增 `LV_QUERY_HOT_LOCAL`（检测 `window.LVNative.queryClear` + `ok()`，或测试注入 `window.__lvQueryLocal=true`）与 `queryLineApi()`；APK 端 `pathClear` / `hasLOS` / `hasLOSNoWalls` / `pathClearFor` 不再走 JNI `query.clear`，改走已有的 JS 空间网格采样（`sgrid` + `solidStaticPad` / `solidStaticNoWallsPad`，13/15px，正是 Rust `query.rs` 对齐的参考语义），**每帧 JNI `queryClear` 从数百次降为 0**；Web 端保持 wasm 精确查询不变；`castPlayerRay` 的射线查询仍由 Rust `query.ray` 执行（每次开枪个位数调用）。
+2. **导航方向缓存（`src/core.js`）**：`flowDir()` 在调用 Rust `nav.dir` 前按 8px 子格缓存结果（Rust `nav.dir` 的方向只依赖所在格与流场目标，子格内误差 <2°）；`computeFlow()` / `buildNav()` 递增 `flow.epoch` 使缓存失效；同子格 100 次查询只过桥 1 次，`navDir` 跨桥下降九成以上。
+3. **APK WebView 不透明背景（`MainActivity.java` / `LVNativeBridge.java`）**：默认 Canvas 路径下 WebView 背景改为不透明 `#040605`（与页面底色一致，消除透明 WebView 的 alpha 离屏层+整屏混合）；仅当切到原生 GLES（`glSetVisible(true)`）时才在 UI 线程切回透明；`LVNativeBridge` 新增 `webView` 静态引用。
+4. **APK 常驻 HUD 动画冻结恢复（`src/native_render.js` / `src/style.css`）**：`native_render.js` 在检测到 `window.LVNative` 时脚本解析期即给 `<html>` 加 `native-app`；`style.css` 将 v1.8.6 的无限 CSS 动画冻结（rec-dot / mini-live / 低弹闪烁 / 闪避就绪 / 开火准星 / 徽章旋转等）与 `backdrop-filter` 禁用规则同时挂到 `html.native-app`（不冻结启动加载页扫描动画）；网页端不添加该类，保持原样。
+5. **版本全链路**：`engine.js` VERSION **2.0.8**、`respack.js` VERSION/PACK_FILE、`build.py` PACK_PATH、`tools_build_respack.py`、`ui.js` 公告、`rust/lvengine/src/lib.rs` VERSION **2.0.8** / `version_code=20008`、`Cargo.toml`/`Cargo.lock`、`lvgl_cpp.cpp` `LVGL_CPP_VERSION 2.0.8`、`android/app/build.gradle` versionCode **47** / versionName **2.0.8**、workflow `VERSION_NAME=2.0.8 VERSION_CODE=47`、`respack/lamb-respack-v2.0.8.bin`（仅 manifest `v` 同长度替换）。
+
+### 33.3 产物与校验值（v2.0.8 / versionCode 47）
+- **Rust**：`cargo test --release` **137 passed**；`rust/lvengine.wasm` 209,135 B / md5 `4eeb3247079cdb1efe1ea6e14ed3888c5b922dfd5b80eacfc4e6d7207d0abcbc`；`liblvengine.so` arm64 622,688 B / armv7 445,056 B；`liblvglcpp.so` arm64 2,400,072 B / armv7 1,571,068 B。
+- **预烘焙资源包**：`respack/lamb-respack-v2.0.8.bin` **8,804,796 B** / md5 `8ba1a035961ce31c815ce83e9cbb5a6f` / sha256 `354b44a94d15a8e4e5cc92f476e3755b2928d3714400a284f7adfae671a96bf9`；584 块。
+- **单文件 index.html**：**14,394,290 B** / md5 `c6f869429723ee28e4d1e28492e377d2` / sha256 `c665c4cb162132c7a5c213d1ef40f80eae14d96ba49056ce11c8f1e5d86f2723`；仓库根、Android assets、APK 内 `assets/index.html`、交付目录副本 md5 一致。
+- **APK**：`apk/lamb-vespers-v2.0.8.apk` **14,739,356 B** / md5 `9dd2eac2aa90430623699d13d7b90f62` / sha256 `1cc7201945d2d7331d18f53caa7bc8ce775dd42e757d81f321d9350e8e12c8b6`；`aapt`：`com.lambvespers.game` versionName **2.0.8** / versionCode **47** / minSdk 24 / targetSdk 34；`apksigner` v2/v3 通过。
+
+### 33.4 验证（无 Android 模拟器、无真机；headless + 静态校验）
+- **新增 `probe_v208_hotpath.py` 18/18 PASS**：① 模拟 APK JNI 环境（`LV_QUERY_HOT_LOCAL=true`）警觉羊群下 150 帧 / 2.55s（58.9fps）`LVEngine.query.clear` 跨桥调用 **0**；随机 400 条线段本地查询与 Rust 精确查询一致率 ≥99%；`flowDir` 同子格 100 次查询只过桥 1 次、不同子格 1 次、`computeFlow` 后正确失效重建；② `window.LVNative` 存在但无 `queryClear` 的降级环境不误关 Rust 查询；③ APK 环境脚本解析期带 `html.native-app`，`.rec-dot` `animationName=none`、`backdrop-filter=none`；网页端无该标记、动画保持 `blink`、保持 wasm 精确查询；全程无 JS 报错。
+- **回归（`tests_v208`）**：`smoke_v163.py` 40/40、`test_engine163.py` ALL PASS、`test_engine163_layer.py` ALL PASS、`test_perf164.py` 19/19、`probe_login189.py` 64/64、`probe_v207_renderpath.py` 17/17、`probe_respack1813.py` FAILS `[]`、`probe_native_gl189.py` FAILS `[]`、`probe_v203_pacing_gpu.py` 6/6、`probe_v206_viewport.py` 7/7、`probe_pacing188.py` FAILS `[]`、`test_engine163_regress_engine.py` ALL OK、`test_engine163_regress_subsystems.py` ALL PASS。
+- **说明**：以上为离线/静态/headless 验证，未启动 Android 模拟器；真机实际帧率以设备体验为准。

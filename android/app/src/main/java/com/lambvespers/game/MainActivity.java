@@ -121,7 +121,11 @@ public class MainActivity extends Activity {
         LVNativeBridge.glView = glView;
 
         webView = new WebView(this);
-        webView.setBackgroundColor(Color.TRANSPARENT);
+        // v2.0.8：默认渲染路径是 WebView Canvas（页面自身有不透明底色），WebView 背景改不透明 #040605：
+        // 透明 WebView 会让 Chromium 走带 alpha 的离屏层 + SurfaceFlinger 整屏混合（网页 Chrome 不透明页没有这笔开销）；
+        // 仅当切到原生 GLES（glSetVisible(true)）时才在 UI 线程切回透明，让底层 SurfaceView 透上来。
+        webView.setBackgroundColor(BG_COLOR);
+        LVNativeBridge.webView = webView;
         webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
         webView.setVerticalScrollBarEnabled(false);
         webView.setHorizontalScrollBarEnabled(false);

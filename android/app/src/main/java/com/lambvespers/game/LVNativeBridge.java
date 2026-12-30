@@ -51,6 +51,8 @@ public final class LVNativeBridge {
 
     /** v1.7.0：底层原生 GL SurfaceView（由 MainActivity 注入；glSetVisible 在 UI 线程切换其可见性） */
     public static volatile NativeGLView glView;
+    /** v2.0.8：主 WebView 引用（glSetVisible 在 UI 线程同步切换其不透明/透明背景） */
+    public static volatile android.webkit.WebView webView;
 
     // v1.8.0 原生渲染后端路由（默认 auto 优先 C++ 多线程；可在设置里切换 rust）
     private static Surface glSurface;
@@ -1157,11 +1159,13 @@ public final class LVNativeBridge {
     @JavascriptInterface
     public void glSetVisible(final boolean visible) {
         final NativeGLView v = glView;
+        final android.webkit.WebView wv = webView;
         if (v == null) return;
         v.post(new Runnable() {
             @Override
             public void run() {
                 try { v.setVisibility(visible ? NativeGLView.VISIBLE : NativeGLView.INVISIBLE); } catch (Throwable ignored) { }
+                try { if (wv != null) wv.setBackgroundColor(visible ? 0x00000000 : 0xFF040605); } catch (Throwable ignored) { }
             }
         });
     }
